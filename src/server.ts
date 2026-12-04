@@ -13,7 +13,7 @@ import { ensureRuntime } from './backend/runtime'
  */
 const ready = (async () => {
   const runtime = await ensureRuntime()
-  const database = await openDatabase(runtime.dataRoot)
+  const { database, boot, timings } = await openDatabase(runtime.dataRoot)
   const events = new EventStore(runtime.dataRoot)
   await events.init()
 
@@ -29,6 +29,7 @@ const ready = (async () => {
     events,
     dataRoot: runtime.dataRoot,
     upstream: runtime.upstream,
+    boot: { mode: boot, timings },
   })
 
   const shutdown = async (): Promise<void> => {

@@ -53,7 +53,7 @@ WHERE monitor_id = '<monitor-id>' AND timestamp >= now() - INTERVAL 1 DAY
 
 | 组件 | 实现 | 说明 |
 | --- | --- | --- |
-| PostgreSQL | PGlite 0.6.1（PostgreSQL 19 引擎，WASM，进程内） | 数据目录 `ACDE_APP_DATA/pgdata`，随包携带 `pglite.wasm`、`pglite.data`、`initdb.wasm` |
+| PostgreSQL | PGlite 0.6.1（PostgreSQL 19 引擎，WASM，进程内） | 数据目录 `ACDE_APP_DATA/pgdata`，随包携带 `pglite.wasm`、`pglite.data`、`initdb.wasm`，以及预初始化集群模板 `pgdata.template.gz`（见下文「首次启动」） |
 | Redis / Valkey | 进程内 RESP2 兼容缓存 | 支持 `PING`、`GET`、`SET`（`EX`/`PX`/`NX`/`XX`）、`DEL`、`EXISTS`、`INCR`、`EXPIRE`、`TTL`、`DBSIZE`；用于登录限流与会话辅助，未知命令返回错误而不是假装成功 |
 | App | Dopame 后端（`src/server.ts`） | REST API + 服务端渲染的公开状态页，无外部框架依赖 |
 | Probe | 进程内探测循环（`src/backend/probe.ts`） | 单个定时器驱动所有到期监控，不重叠执行，检查结果写入 PostgreSQL |
@@ -87,11 +87,34 @@ WHERE monitor_id = '<monitor-id>' AND timestamp >= now() - INTERVAL 1 DAY
 
 列式事件存储另有一组验证：`tests/events.test.ts` 覆盖追加、跨天分区、聚合、并发写不串位、重启后仍可读、SQL 子集以及对损坏分区的拒绝；构建产物上 `GET /api/monitors/<id>/trend` 与 `POST /api/clickhouse` 都返回真实聚合结果。
 
+## 首次启动
+
+PGlite 的冷启动 `initdb` 要在 WebAssembly 里建三个系统库、写近千个文件，实测占掉 5–7 秒，几乎等于「首次打开转圈」的全部时间。因此仓库里带了 `src/backend/vendor/pgdata.template.gz`：一个已经 `initdb` 完成、跑完迁移、正常关闭的集群，压缩后 4.2 MB（解压 38.7 MB、1028 个文件）。
+
+首次启动时不再执行 `initdb`，而是把这个模板并行还原到 `ACDE_APP_DATA/pgdata`（16 路并发写文件），再照常执行 `applyMigrations`（幂等，模板已记录的迁移直接跳过）。每次启动都会把各阶段耗时写进日志和 `/api/migration/status` 的 `persistence.boot`：
+
+```text
+[oneuptime] database ready in 1562ms (template: wasm 66ms, cluster 1474ms, migrations 19ms)
+```
+
+| 场景 | 优化前 | 优化后（同一台 Windows 机器） |
+| --- | --- | --- |
+| 全新数据目录首次启动 | 6972 ms | 1417–1562 ms |
+| 再次启动（复用已有数据） | 360 ms | 360–380 ms |
+
+模板只影响速度，不影响正确性：模板缺失、损坏、或与当前 WASM 的 PostgreSQL 版本不匹配时，会清空这个尚未初始化过的目录并退回 `initdb`，日志里会写明原因；已有数据的目录永远不会被模板覆盖。两个进程同时首次启动时用一个原子目录锁串行化，后来者等前者初始化完再打开。
+
+模板在 `@electric-sql/pglite` 升级、vendor WASM 变更或新增迁移后重新生成即可（不影响正确性，只是让快路径继续快）：
+
+```sh
+bun run scripts/pack-pgdata.ts
+```
+
 本地验证：
 
 ```sh
 bun install
-bun test            # 单元 + 端到端流程 + 事件存储 + 设置，30 项
+bun test            # 单元 + 核心流程 + 事件存储 + 启动路径，31 项
 acdev check --platform linux
 acdev build
 acdev test e2e      # 真实窗口内跑完注册、监控、故障、状态页、设置与 actions，4 项

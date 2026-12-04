@@ -106,6 +106,10 @@
   "backend": {
     "entry": "src/server.ts",
     "port": 3000,
-    "files": ["src/backend/vendor/pglite", "src/backend/db/migrations"]
+    "files": [
+      "src/backend/vendor/pglite",
+      "src/backend/vendor/pgdata.template.gz",
+      "src/backend/db/migrations"
+    ]
   }
 }

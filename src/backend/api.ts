@@ -52,6 +52,7 @@ export interface ApiContext {
   events: EventStore
   dataRoot: string
   upstream: { version: string; commit: string; license: string }
+  boot?: { mode: string; timings: Record<string, number> }
 }
 
 class ApiError extends Error {
@@ -230,6 +231,7 @@ export function createApi(context: ApiContext) {
           dataRoot: context.dataRoot,
           migrations,
           rows: counts,
+          boot: context.boot ?? null,
         },
         services: {
           postgresql: { implementation: 'PGlite (PostgreSQL 19 engine, in-process)', status: 'ready' },

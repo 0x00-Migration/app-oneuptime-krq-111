@@ -52,7 +52,7 @@ async function harness(): Promise<Harness> {
   const dataRoot = await mkdtemp(join(tmpdir(), 'oneuptime-flow-'))
   await ensureRuntime(dataRoot)
 
-  const database = await openDatabase(dataRoot)
+  const { database } = await openDatabase(dataRoot)
   const events = new EventStore(dataRoot)
   await events.init()
 
@@ -211,7 +211,7 @@ describe('OneUptime core flows on the Dopame backend', () => {
     // 7. Restart: a new process opens the same cluster and still has everything.
     await context.database.close()
 
-    const reopened = await openDatabase(context.dataRoot)
+    const { database: reopened } = await openDatabase(context.dataRoot)
     const reopenedEvents = new EventStore(context.dataRoot)
     await reopenedEvents.init()
 
@@ -296,7 +296,7 @@ describe('OneUptime core flows on the Dopame backend', () => {
     // still there, which is what "改一项设置，退出再打开" checks.
     await context.database.close()
 
-    const reopenedDatabase = await openDatabase(context.dataRoot)
+    const { database: reopenedDatabase } = await openDatabase(context.dataRoot)
     const reopenedEvents = new EventStore(context.dataRoot)
     await reopenedEvents.init()
 
