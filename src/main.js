@@ -1,5 +1,24 @@
-import { locale, t, translate } from './i18n.js'
+const button = document.querySelector('#refresh-health')
+const output = document.querySelector('#runtime-status')
 
-translate()
-const time = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date())
-document.querySelector('#status').textContent = t('status', { language: navigator.language, time })
+async function checkHealth() {
+  button.disabled = true
+  output.textContent = 'Checking the local adapter…'
+
+  try {
+    const response = await fetch('/api/health', { headers: { accept: 'application/json' } })
+    const health = await response.json()
+
+    if (!response.ok) {
+      throw new Error(health.message || `Adapter returned HTTP ${response.status}`)
+    }
+
+    output.textContent = `Adapter healthy. Persistent storage is initialized for upstream ${health.upstreamVersion}.`
+  } catch (error) {
+    output.textContent = `Health check failed: ${error instanceof Error ? error.message : String(error)}`
+  } finally {
+    button.disabled = false
+  }
+}
+
+button.addEventListener('click', checkHealth)

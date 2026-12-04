@@ -1,11 +1,13 @@
 {
-  "name": "my-app",
+  "name": "oneuptime-for-dopame",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "acdev dev",
     "build": "acdev build",
-    "check": "acdev check"
+    "check": "acdev check",
+    "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "@acde/api": "file:./.acde-sdk"

@@ -1,2 +1,4 @@
 node_modules/
 .acde/
+.tools/
+.upstream-work/

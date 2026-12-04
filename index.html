@@ -2,21 +2,84 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="color-scheme" content="light dark" />
-    <title>My App</title>
+    <meta name="color-scheme" content="dark" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OneUptime for Dopame OS</title>
     <style>
-      :root { color-scheme: light dark }
-      body { margin: 0; padding: 32px; font: 15px/1.5 system-ui, sans-serif; color: #1f1d26; background: #f6f5fa }
-      h1 { margin: 0 0 8px; font-size: 22px }
-      @media (prefers-color-scheme: dark) {
-        body { color: #e8e6f0; background: #1f1d26 }
-      }
+      :root { color-scheme: dark; font-family: Inter, ui-sans-serif, system-ui, sans-serif; background: #09090b; color: #f4f4f5 }
+      * { box-sizing: border-box }
+      body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 80% 0%, #2e1065 0, transparent 38%), #09090b }
+      main { width: min(1080px, calc(100% - 48px)); margin: 0 auto; padding: 56px 0 }
+      header { display: flex; align-items: center; justify-content: space-between; gap: 24px; border-bottom: 1px solid #27272a; padding-bottom: 24px }
+      .brand { display: flex; align-items: center; gap: 14px }
+      img { width: 42px; height: 42px }
+      h1 { margin: 0; font-size: 24px; letter-spacing: -.03em }
+      .version { color: #a1a1aa; font-size: 13px; margin-top: 4px }
+      .badge { border: 1px solid #7c3aed; background: #7c3aed1a; color: #c4b5fd; border-radius: 999px; padding: 7px 12px; font-size: 12px; font-weight: 650 }
+      .notice { margin: 32px 0; padding: 18px 20px; border: 1px solid #854d0e; background: #451a0333; border-radius: 12px; line-height: 1.6 }
+      .notice strong { color: #fbbf24 }
+      .grid { display: grid; grid-template-columns: 1.2fr .8fr; gap: 24px }
+      section { border: 1px solid #27272a; background: #18181bcc; border-radius: 16px; padding: 24px }
+      h2 { margin: 0 0 18px; font-size: 16px }
+      ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px }
+      li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid #27272a }
+      li:last-child { border-bottom: 0 }
+      .pending { color: #a1a1aa; font-size: 12px; white-space: nowrap }
+      dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 12px 18px; font-size: 14px }
+      dt { color: #a1a1aa }
+      dd { margin: 0; overflow-wrap: anywhere }
+      output { display: block; margin-top: 20px; min-height: 24px; color: #4ade80; font-size: 14px; line-height: 1.5 }
+      button { margin-top: 18px; border: 0; border-radius: 8px; background: #7c3aed; color: white; padding: 10px 16px; font: inherit; font-weight: 650; cursor: pointer }
+      button:hover { background: #8b5cf6 }
+      button:focus-visible { outline: 3px solid #c4b5fd; outline-offset: 3px }
+      button:disabled { opacity: .55; cursor: wait }
+      footer { color: #71717a; font-size: 12px; margin-top: 24px; line-height: 1.6 }
+      @media (max-width: 760px) { .grid { grid-template-columns: 1fr } header { align-items: flex-start } main { padding-top: 32px } }
     </style>
   </head>
   <body>
-    <h1>My App</h1>
-    <p data-i18n="intro"></p>
-    <p id="status"></p>
+    <main>
+      <header>
+        <div class="brand">
+          <img src="./icon.svg" alt="" />
+          <div>
+            <h1>OneUptime for Dopame OS</h1>
+            <div class="version">Upstream 18.3.0 · Community Edition · Apache-2.0</div>
+          </div>
+        </div>
+        <span class="badge">Migration in progress</span>
+      </header>
+
+      <div class="notice" role="note">
+        <strong>Foundation build.</strong> This revision initializes the Dopame runtime and persistent application data. The four upstream core workflows are not connected yet and are intentionally marked pending.
+      </div>
+
+      <div class="grid">
+        <section aria-labelledby="core-title">
+          <h2 id="core-title">Core acceptance checklist</h2>
+          <ul id="core-features">
+            <li><span>Registration and login</span><span class="pending">Pending</span></li>
+            <li><span>HTTP monitor for a test endpoint</span><span class="pending">Pending</span></li>
+            <li><span>Automatic incident on monitor failure</span><span class="pending">Pending</span></li>
+            <li><span>Status page showing a monitor</span><span class="pending">Pending</span></li>
+          </ul>
+        </section>
+
+        <section aria-labelledby="runtime-title">
+          <h2 id="runtime-title">Dopame runtime</h2>
+          <dl>
+            <dt>Adapter</dt><dd>Health and persistence API</dd>
+            <dt>Data location</dt><dd>Application data directory</dd>
+            <dt>Enterprise code</dt><dd>Excluded</dd>
+            <dt>Remote web shell</dt><dd>Not used</dd>
+          </dl>
+          <button id="refresh-health" type="button">Check adapter health</button>
+          <output id="runtime-status" role="status" aria-live="polite">Health check has not run yet.</output>
+        </section>
+      </div>
+
+      <footer>This is a source migration workspace, not a completed submission. See README.md for implemented changes, planned services, known gaps, and verification instructions.</footer>
+    </main>
     <script type="module" src="./src/main.js"></script>
   </body>
 </html>
