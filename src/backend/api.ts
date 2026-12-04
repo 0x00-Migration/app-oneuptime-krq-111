@@ -1,6 +1,7 @@
 import type { Database } from './db'
 import { appliedMigrations } from './db'
 import type { CompatibleCache } from './cache'
+import type { EventStore } from './events'
 import { checkMonitorById, type ProbeRunner } from './probe'
 import {
   countRows,
@@ -42,6 +43,7 @@ export interface ApiContext {
   database: Database
   cache: CompatibleCache
   probe: ProbeRunner
+  events: EventStore
   dataRoot: string
   upstream: { version: string; commit: string; license: string }
 }
@@ -87,6 +89,17 @@ function requireInteger(value: unknown, field: string, min: number, max: number,
   }
 
   return parsed
+}
+
+/** Query-string numbers are clamped instead of rejected: a bookmark with
+ * `?hours=9999` should still show something rather than a 400. */
+function boundedInteger(raw: string | null, min: number, max: number, fallback: number): number {
+  if (raw === null || raw.trim() === '') return fallback
+
+  const parsed = Number(raw)
+  if (!Number.isInteger(parsed)) return fallback
+
+  return Math.min(max, Math.max(min, parsed))
 }
 
 function normalizeUrl(value: unknown): string {
@@ -148,7 +161,7 @@ interface Session {
 }
 
 export function createApi(context: ApiContext) {
-  const { database, cache, probe } = context
+  const { database, cache, probe, events } = context
 
   async function currentSession(request: Request): Promise<Session | null> {
     const token = parseCookies(request.headers.get('cookie'))[SESSION_COOKIE]
@@ -197,7 +210,11 @@ export function createApi(context: ApiContext) {
     }
 
     if (method === 'GET' && path === '/api/migration/status') {
-      const [migrations, counts] = await Promise.all([appliedMigrations(database), countRows(database)])
+      const [migrations, counts, eventStats] = await Promise.all([
+        appliedMigrations(database),
+        countRows(database),
+        events.stats(),
+      ])
       const engine = await database.query<{ version: string }>('select version() as version')
 
       return json({
@@ -212,9 +229,13 @@ export function createApi(context: ApiContext) {
           postgresql: { implementation: 'PGlite (PostgreSQL 19 engine, in-process)', status: 'ready' },
           valkey: { implementation: 'RESP2-compatible in-process cache', status: 'ready', commands: cache.stats() },
           clickhouse: {
-            implementation: 'not migrated',
-            status: 'out_of_scope',
-            reason: 'Only telemetry, traces and logs use ClickHouse; the migrated core flows do not.',
+            implementation: 'columnar event store, in-process (ClickHouse-compatible SQL subset)',
+            status: 'ready',
+            table: 'monitor_events',
+            partitions: eventStats.partitions,
+            events: eventStats.events,
+            bytes: eventStats.bytes,
+            range: eventStats.range,
           },
           app: { implementation: 'Dopame backend (this process)', status: 'ready' },
           probe: { implementation: 'in-process HTTP probe loop', status: 'ready', ...probe.stats() },
@@ -335,7 +356,7 @@ export function createApi(context: ApiContext) {
       return json({ monitor }, 201)
     }
 
-    const monitorMatch = /^\/api\/monitors\/([0-9a-fA-F-]{36})(\/check|\/statuses)?$/.exec(path)
+    const monitorMatch = /^\/api\/monitors\/([0-9a-fA-F-]{36})(\/check|\/statuses|\/history|\/trend)?$/.exec(path)
 
     if (monitorMatch) {
       const monitor = await monitorInProject(monitorMatch[1] as string, session.project.id)
@@ -378,14 +399,58 @@ export function createApi(context: ApiContext) {
         return json({ statuses: await recentStatuses(database, monitor.id, 50) })
       }
 
+      if (suffix === '/history' && method === 'GET') {
+        const hours = boundedInteger(url.searchParams.get('hours'), 1, 24 * 30, 24)
+        const limit = boundedInteger(url.searchParams.get('limit'), 1, 1000, 100)
+
+        const history = await events.query({
+          monitorIds: [monitor.id],
+          from: Date.now() - hours * 3_600_000,
+          limit,
+          order: 'desc',
+        })
+
+        return json({ monitorId: monitor.id, hours, events: history })
+      }
+
+      if (suffix === '/trend' && method === 'GET') {
+        const hours = boundedInteger(url.searchParams.get('hours'), 1, 24 * 30, 24)
+        const bucketHours = boundedInteger(url.searchParams.get('bucketHours'), 1, hours, 1)
+        const from = Date.now() - hours * 3_600_000
+
+        const [summary, buckets] = await Promise.all([
+          events.summary({ monitorIds: [monitor.id], from }),
+          events.buckets({ monitorIds: [monitor.id], from, bucketMs: bucketHours * 3_600_000 }),
+        ])
+
+        return json({ monitorId: monitor.id, hours, bucketHours, summary, buckets })
+      }
+
       if (suffix === '/check' && method === 'POST') {
-        const result = await checkMonitorById(database, monitor)
+        const result = await checkMonitorById(database, monitor, events)
         return json({
           monitor: await getMonitor(database, monitor.id),
           outcome: result.outcome,
           incident: result.incident,
           resolvedIncident: result.resolvedIncident,
         })
+      }
+    }
+
+    // The ClickHouse-compatible query entry point. It accepts the same
+    // statement text a client would send to ClickHouse's HTTP interface and
+    // answers with its `FORMAT JSON` shape.
+    if (path === '/api/clickhouse' && method === 'POST') {
+      const body = await readJson(request)
+      const statement = typeof body.query === 'string' ? body.query : ''
+
+      if (statement.trim() === '') badRequest('query is required', 'validation_error')
+
+      try {
+        return json(await events.sql(statement))
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        return json({ error: { code: 'bad_query', message } }, 400)
       }
     }
 

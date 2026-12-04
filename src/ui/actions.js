@@ -124,4 +124,33 @@ export function register() {
       return failure(error, 'not_found')
     }
   })
+
+  // Reads the columnar event store: uptime percentages and response time
+  // aggregates per hour, which the PostgreSQL status rows cannot answer.
+  actions.handle('get_monitor_trend', async (args) => {
+    try {
+      const hours = Number.isInteger(args.hours) ? args.hours : 24
+      const trend = await request(`/api/monitors/${args.monitorId}/trend?hours=${hours}&bucketHours=1`)
+
+      return {
+        ok: true,
+        output: {
+          monitorId: trend.monitorId,
+          hours: trend.hours,
+          checks: trend.summary.count,
+          successRate: trend.summary.successRate,
+          avgResponseTimeMs: trend.summary.avgResponseTimeMs,
+          p95ResponseTimeMs: trend.summary.p95ResponseTimeMs,
+          buckets: trend.buckets.map((bucket) => ({
+            start: new Date(bucket.start).toISOString(),
+            checks: bucket.count,
+            successRate: bucket.successRate,
+            avgResponseTimeMs: bucket.avgResponseTimeMs,
+          })),
+        },
+      }
+    } catch (error) {
+      return failure(error, 'not_available')
+    }
+  })
 }

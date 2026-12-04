@@ -17,9 +17,37 @@
 
 - **复用上游的数据模型与业务语义**：`User`、`Project`、`Monitor`、`MonitorStatus`、`Incident`、`StatusPage` 的表结构与字段沿用上游命名，HTTP 检查失败判定、连续失败阈值触发故障、恢复后自动解决，都对齐上游行为。
 - **在 Dopame 运行时内重新实现服务**：后端入口是单个 `src/server.ts`，探针、调度、状态页渲染都在同一进程内完成，没有外部端口、没有额外守护进程。
-- **数据服务用合规的进程内实现替代**（规则允许）：PostgreSQL 用 PGlite（PostgreSQL 19 引擎编译为 WebAssembly）在进程内运行；Redis 用实现 RESP2 协议子集的缓存替代。WASM 资产随包分发，运行时不下载任何东西。
+- **数据服务用合规的进程内实现替代**（规则允许）：PostgreSQL 用 PGlite（PostgreSQL 19 引擎编译为 WebAssembly）在进程内运行；Redis 用实现 RESP2 协议子集的缓存替代；ClickHouse 用进程内的列式追加存储替代，承载每次检查的时序事件。WASM 资产随包分发，运行时不下载任何东西。
 
-明确不在迁移范围：ClickHouse 只服务遥测、日志、链路追踪，这些能力不属于四条核心验收功能，因此没有迁移（`/api/migration/status` 里如实标记为 `out_of_scope` 并给出原因）。
+ClickHouse 在原项目里承担时序数据的写入与聚合（检查事件、日志、追踪）。这里保留它的核心模型——**追加写、按天分区、一列一个文件、读取时只碰用到的列**——并对外暴露一个 ClickHouse 风格的 SQL 子集入口，因此“数据库随包”这一条对三个组件都成立，而不是把 ClickHouse 划到范围外。
+
+## ClickHouse 兼容层
+
+`src/backend/events.ts` 实现了 `monitor_events` 表，落在 `ACDE_APP_DATA/clickhouse/tables/monitor_events/<YYYYMMDD>/`：
+
+| 文件 | 类型 | 说明 |
+| --- | --- | --- |
+| `timestamp.bin` | `DateTime64(3)` | Float64，一行一个 |
+| `monitor_id.bin` + `.off` | `String` | UTF-8 拼接 + Uint32 偏移索引 |
+| `success.bin` | `UInt8` | 1 成功 / 0 失败 |
+| `response_code.bin` | `Int32` | 0 表示没有拿到响应 |
+| `response_time_ms.bin` | `Float64` | 端到端耗时 |
+| `error_message.bin` + `.off` | `String` | 失败原因 |
+
+写入串行化，避免并发检查把偏移写乱；分区缺失或偏移文件与行数不匹配时直接报错，不会静默错位。支持的 SQL 子集：
+
+```sql
+INSERT INTO monitor_events (timestamp, monitor_id, success, response_code, response_time_ms, error_message)
+VALUES (1796381365076, '<monitor-id>', 0, 0, 2, 'TypeError: fetch failed')
+
+SELECT count() AS total, countIf(success = 0) AS failed, avg(response_time_ms) AS avg_rt
+FROM monitor_events
+WHERE monitor_id = '<monitor-id>' AND timestamp >= now() - INTERVAL 1 DAY
+```
+
+`POST /api/clickhouse`（需登录）接收 `{ "query": "..." }`，返回 ClickHouse `FORMAT JSON` 的 `{ meta, data, rows }` 形状。子集之外的语句（`DROP`、未知表、未知列、不支持的 `WHERE`）一律返回 `400 bad_query`，而不是猜着执行。
+
+界面上的「近 24 小时检查趋势」就是这个存储的读取端：每小时的成功率、平均响应、P95 都由 `monitor_events` 聚合得出，不是从 PostgreSQL 的状态行推算的。
 
 ## 组件
 
@@ -29,7 +57,7 @@
 | Redis / Valkey | 进程内 RESP2 兼容缓存 | 支持 `PING`、`GET`、`SET`（`EX`/`PX`/`NX`/`XX`）、`DEL`、`EXISTS`、`INCR`、`EXPIRE`、`TTL`、`DBSIZE`；用于登录限流与会话辅助，未知命令返回错误而不是假装成功 |
 | App | Dopame 后端（`src/server.ts`） | REST API + 服务端渲染的公开状态页，无外部框架依赖 |
 | Probe | 进程内探测循环（`src/backend/probe.ts`） | 单个定时器驱动所有到期监控，不重叠执行，检查结果写入 PostgreSQL |
-| ClickHouse | 未迁移 | 仅遥测相关，不属于核心验收范围 |
+| ClickHouse | 进程内列式事件存储（`src/backend/events.ts`） | 表 `monitor_events`，按 UTC 天分区、一列一个文件，数据在 `ACDE_APP_DATA/clickhouse/`；提供 ClickHouse 风格 SQL 子集与 `POST /api/clickhouse` |
 
 数据库迁移文件在 `src/backend/db/migrations/`，随包复制到 `backend/`，启动时按文件名顺序在事务中执行，已执行的记录在 `Migration` 表。重启不会重复执行，也不会丢数据。
 
@@ -44,11 +72,13 @@
 | 失败自动建故障 | 连续失败达到 `failureThreshold` 时创建 `Monitor Down` 故障，且同一监控只保留一条未解决故障；恢复后自动置为 `Resolved` |
 | 状态页显示监控 | 状态页可勾选监控，公开链接 `/status/<slug>` 服务端渲染，未登录也能访问 |
 
+列式事件存储另有一组验证：`tests/events.test.ts` 覆盖追加、跨天分区、聚合、并发写不串位、重启后仍可读、SQL 子集以及对损坏分区的拒绝；构建产物上 `GET /api/monitors/<id>/trend` 与 `POST /api/clickhouse` 都返回真实聚合结果。
+
 本地验证：
 
 ```sh
 bun install
-bun test            # 单元 + 端到端流程，18 项
+bun test            # 单元 + 端到端流程 + 事件存储，29 项
 acdev check --platform linux
 acdev build
 acdev test e2e      # 真实窗口内跑完注册、监控、故障、状态页与 actions
@@ -70,16 +100,18 @@ curl --unix-socket /tmp/ou-sock/3000.sock http://localhost/api/health
 ```
 $ACDE_APP_DATA/
 ├── pgdata/                 PostgreSQL 数据目录（含 WAL）
+├── clickhouse/
+│   └── tables/monitor_events/<YYYYMMDD>/   每次检查的事件（列式，一列一个文件）
 ├── services/
 │   └── encryption-secret   首次启动生成、后续复用的 256 位密钥
 └── logs/
 ```
 
-关闭应用再打开，监控、检查历史、故障、状态页和登录会话都保留；`tests/core-flow.test.ts` 会关闭并重新打开数据库后再次断言。
+关闭应用再打开，监控、检查历史、故障、状态页和登录会话都保留；`tests/core-flow.test.ts` 会关闭并重新打开数据库后再次断言。检查事件另外由 `tests/events.test.ts` 验证：新建 `EventStore` 读同一目录能取回之前的行，追加后行数继续增长。
 
 ## 总管
 
-`acde.config.jsonc` 声明了 5 个 action，页面通过 `acde:actions` 注册处理函数，与界面走同一套 HTTP API（同一套校验与权限）：
+`acde.config.jsonc` 声明了 6 个 action，页面通过 `acde:actions` 注册处理函数，与界面走同一套 HTTP API（同一套校验与权限）：
 
 | action | 作用 |
 | --- | --- |
@@ -88,6 +120,7 @@ $ACDE_APP_DATA/
 | `check_monitor` | 立即执行一次检查并返回结果 |
 | `list_incidents` | 列出故障 |
 | `get_status_page` | 按 slug 读取公开状态页 |
+| `get_monitor_trend` | 从列式事件存储读某监控最近 N 小时的成功率、平均响应、P95 与按小时分档 |
 
 `e2e/oneuptime.e2e.ts` 用 `acde.action(...)` 真实调用这些 action，验证返回结果与界面一致。
 
@@ -101,8 +134,9 @@ $ACDE_APP_DATA/
 
 - 只迁移 `HTTP` 监控类型；上游的 Ping、端口、SSL、数据库等监控类型未迁移。
 - 未迁移告警通知（邮件、短信、Webhook）、团队权限、标签、维护窗口等周边模块。
-- ClickHouse 及其遥测能力不在范围内。
-- PGlite 是单进程嵌入式数据库，适合单用户本地工作负载；多实例共享同一数据目录不受支持。
+- ClickHouse 兼容层只覆盖本应用用到的部分：`monitor_events` 一张表、单机追加写、SQL 子集（`INSERT`、`SELECT count()/countIf/avg/min/max`、`WHERE monitor_id` 与 `timestamp` 过滤、`LIMIT`）。上游用到的合并树、分布式查询、日志与追踪表都没有实现。
+- 事件按天分区、不删除也不合并；长期运行会累积文件，尚未做 TTL 或分区清理。
+- PGlite 是单进程嵌入式数据库，适合单用户本地工作负载；多实例共享同一数据目录不受支持。列式存储同样是单进程独占。
 
 ## 构建与检查
 

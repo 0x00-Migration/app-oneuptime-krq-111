@@ -10,7 +10,7 @@ export interface AppRuntime {
   applicationId: 'oneuptime'
   upstream: { version: string; commit: string; license: string }
   dataRoot: string
-  paths: { root: string; services: string; logs: string }
+  paths: { root: string; services: string; logs: string; clickhouse: string }
   encryptionSecret: string
 }
 
@@ -24,12 +24,14 @@ export async function ensureRuntime(root = process.env.ACDE_APP_DATA || process.
     root,
     services: path.join(root, 'services'),
     logs: path.join(root, 'logs'),
+    clickhouse: path.join(root, 'clickhouse'),
   }
 
   await Promise.all([
     mkdir(paths.root, { recursive: true }),
     mkdir(paths.services, { recursive: true }),
     mkdir(paths.logs, { recursive: true }),
+    mkdir(paths.clickhouse, { recursive: true }),
   ])
 
   const secretPath = path.join(paths.services, 'encryption-secret')

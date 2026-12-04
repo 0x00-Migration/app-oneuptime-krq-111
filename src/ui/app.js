@@ -466,10 +466,97 @@ function monitorsView() {
   ]
 }
 
+const hourFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit' })
+
+function percent(value) {
+  return value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`
+}
+
+/**
+ * The 24h panel is what makes the columnar store visible: every number here is
+ * aggregated from `monitor_events`, the ClickHouse replacement, and not from
+ * the PostgreSQL status rows.
+ */
+function trendSection(trend) {
+  if (!trend) return el('p', { class: 'empty' }, '趋势数据暂时不可用，检查记录不受影响。')
+
+  const summary = trend.summary
+  if (!summary || summary.count === 0) {
+    return el('p', { class: 'empty' }, '过去 24 小时还没有检查事件，等探测跑过一轮后再看。')
+  }
+
+  return [
+    el(
+      'div',
+      { class: 'card' },
+      el(
+        'dl',
+        { class: 'facts' },
+        el('dt', {}, '检查次数'),
+        el('dd', {}, String(summary.count)),
+        el('dt', {}, '成功率'),
+        el('dd', {}, percent(summary.successRate)),
+        el('dt', {}, '平均响应'),
+        el('dd', {}, formatLatency(summary.avgResponseTimeMs)),
+        el('dt', {}, 'P95 响应'),
+        el('dd', {}, formatLatency(summary.p95ResponseTimeMs)),
+      ),
+    ),
+    el(
+      'table',
+      {},
+      el('caption', {}, `按小时汇总，每档 ${trend.bucketHours} 小时，共 ${trend.buckets.length} 档`),
+      el(
+        'thead',
+        {},
+        el(
+          'tr',
+          {},
+          el('th', { scope: 'col' }, '时段'),
+          el('th', { scope: 'col' }, '检查'),
+          el('th', { scope: 'col' }, '成功'),
+          el('th', { scope: 'col' }, '成功率'),
+          el('th', { scope: 'col' }, '平均响应'),
+        ),
+      ),
+      el(
+        'tbody',
+        {},
+        trend.buckets.map((bucket) => {
+          const width = bucket.successRate === null ? 0 : Math.round(bucket.successRate * 1000) / 10
+
+          return el(
+            'tr',
+            {},
+            el('td', { class: 'small muted' }, hourFormat.format(new Date(bucket.start))),
+            el('td', { class: 'mono' }, String(bucket.count)),
+            el('td', { class: 'mono' }, String(bucket.successCount)),
+            el(
+              'td',
+              {},
+              el('span', { class: 'mono small' }, percent(bucket.successRate)),
+              el(
+                'div',
+                { class: 'bar', role: 'img', 'aria-label': `成功率 ${percent(bucket.successRate)}` },
+                el('span', { style: `width: ${width}%` }),
+              ),
+            ),
+            el('td', { class: 'mono' }, formatLatency(bucket.avgResponseTimeMs)),
+          )
+        }),
+      ),
+    ),
+  ]
+}
+
 async function monitorView(id) {
   if (!state.detail || state.detail.monitor.id !== id) {
     state.detail = await api(`/api/monitors/${id}`)
   }
+
+  // The trend comes from the columnar event store, not from PostgreSQL, so a
+  // fresh read is cheap and a failure here must not blank the whole page.
+  const trend = await api(`/api/monitors/${id}/trend?hours=24&bucketHours=1`).catch(() => null)
 
   const { monitor, statuses } = state.detail
 
@@ -503,6 +590,8 @@ async function monitorView(id) {
         el('dd', {}, formatDate(monitor.nextCheckAt)),
       ),
     ),
+    el('h2', {}, '近 24 小时检查趋势'),
+    trendSection(trend),
     el('h2', {}, '最近检查'),
     statuses.length === 0
       ? el('p', { class: 'empty' }, '还没有检查记录。')

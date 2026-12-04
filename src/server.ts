@@ -1,19 +1,24 @@
 import { createApi } from './backend/api'
 import { CompatibleCache } from './backend/cache'
 import { openDatabase } from './backend/db'
+import { EventStore } from './backend/events'
 import { ProbeRunner } from './backend/probe'
 import { ensureRuntime } from './backend/runtime'
 
 /**
  * Boot order matters: the data directory and secret first, then PostgreSQL
- * (migrations run inside `openDatabase`), then the probe loop, then HTTP. The
- * promise is created once, so concurrent requests share one boot.
+ * (migrations run inside `openDatabase`), then the columnar event store, then
+ * the probe loop, then HTTP. The promise is created once, so concurrent
+ * requests share one boot.
  */
 const ready = (async () => {
   const runtime = await ensureRuntime()
   const database = await openDatabase(runtime.dataRoot)
+  const events = new EventStore(runtime.dataRoot)
+  await events.init()
+
   const cache = new CompatibleCache()
-  const probe = new ProbeRunner(database)
+  const probe = new ProbeRunner(database, { events })
 
   probe.start()
 
@@ -21,6 +26,7 @@ const ready = (async () => {
     database,
     cache,
     probe,
+    events,
     dataRoot: runtime.dataRoot,
     upstream: runtime.upstream,
   })

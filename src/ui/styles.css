@@ -535,6 +535,20 @@ dl.facts dd {
   }
 }
 
+.bar {
+  height: 6px;
+  margin-top: 5px;
+  border-radius: 3px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+
+.bar span {
+  display: block;
+  height: 100%;
+  background: var(--ok);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

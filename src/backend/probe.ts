@@ -1,4 +1,5 @@
 import type { Database } from './db'
+import type { EventStore } from './events'
 import {
   createMonitorDownIncident,
   dueMonitors,
@@ -76,6 +77,7 @@ export async function recordOutcome(
   database: Database,
   monitor: MonitorRecord,
   outcome: CheckOutcome,
+  events?: EventStore,
 ): Promise<CheckResult> {
   const failures = outcome.ok ? 0 : monitor.consecutiveFailures + 1
   const offline = !outcome.ok && failures >= monitor.failureThreshold
@@ -120,6 +122,26 @@ export async function recordOutcome(
     resolvedIncident = await resolveOpenIncidentFor(database, monitor.id)
   }
 
+  // The check event stream lives in the columnar store, not in PostgreSQL:
+  // it is append-only time-series data and is only ever aggregated. A failure
+  // here must not lose the check result that was already committed above.
+  if (events) {
+    try {
+      await events.append([
+        {
+          timestamp: Date.now(),
+          monitorId: monitor.id,
+          success: outcome.ok,
+          responseCode: outcome.responseCode ?? 0,
+          responseTimeMs: outcome.responseTimeMs,
+          errorMessage: outcome.errorMessage ?? '',
+        },
+      ])
+    } catch (error) {
+      console.error('[oneuptime] could not append check event', error)
+    }
+  }
+
   const row = updated.rows[0] as Record<string, unknown>
 
   return {
@@ -136,9 +158,13 @@ export async function recordOutcome(
   }
 }
 
-export async function checkMonitorById(database: Database, monitor: MonitorRecord): Promise<CheckResult> {
+export async function checkMonitorById(
+  database: Database,
+  monitor: MonitorRecord,
+  events?: EventStore,
+): Promise<CheckResult> {
   const outcome = await performHttpCheck(monitor)
-  return recordOutcome(database, monitor, outcome)
+  return recordOutcome(database, monitor, outcome, events)
 }
 
 /**
@@ -150,15 +176,20 @@ export class ProbeRunner {
   readonly #database: Database
   readonly #intervalMs: number
   readonly #batchSize: number
+  readonly #events: EventStore | null
   #timer: ReturnType<typeof setInterval> | null = null
   #running = false
   #checks = 0
   #lastError: string | null = null
 
-  constructor(database: Database, options: { intervalMs?: number; batchSize?: number } = {}) {
+  constructor(
+    database: Database,
+    options: { intervalMs?: number; batchSize?: number; events?: EventStore } = {},
+  ) {
     this.#database = database
     this.#intervalMs = options.intervalMs ?? 2000
     this.#batchSize = options.batchSize ?? 5
+    this.#events = options.events ?? null
   }
 
   start(): void {
@@ -185,7 +216,7 @@ export class ProbeRunner {
 
       for (const monitor of due) {
         try {
-          await checkMonitorById(this.#database, monitor)
+          await checkMonitorById(this.#database, monitor, this.#events ?? undefined)
           this.#checks += 1
           this.#lastError = null
         } catch (error) {

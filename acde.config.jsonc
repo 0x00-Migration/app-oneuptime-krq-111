@@ -73,6 +73,34 @@
         "additionalProperties": false
       },
       "annotations": { "readOnly": true }
+    },
+    {
+      "name": "get_monitor_trend",
+      "description": "Read the uptime and response-time trend of one monitor for the last N hours, aggregated per hour from the bundled columnar event store.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "monitorId": { "type": "string", "description": "Id of the monitor." },
+          "hours": { "type": "integer", "minimum": 1, "maximum": 720, "description": "How many hours back to aggregate, 24 by default." }
+        },
+        "required": ["monitorId"],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "monitorId": { "type": "string" },
+          "hours": { "type": "integer" },
+          "checks": { "type": "integer" },
+          "successRate": { "type": ["number", "null"] },
+          "avgResponseTimeMs": { "type": ["number", "null"] },
+          "p95ResponseTimeMs": { "type": ["number", "null"] },
+          "buckets": { "type": "array", "items": { "type": "object" } }
+        },
+        "required": ["monitorId", "checks"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": true }
     }
   ],
   "backend": {
