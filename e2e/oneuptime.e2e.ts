@@ -57,6 +57,29 @@ test('a status page shows the monitors it contains', async ({ app }) => {
   await expect(window.getByText('Public API')).toBeVisible()
 })
 
+test('the settings page saves values the app keeps', async ({ app }) => {
+  const window = app!
+
+  await signUp(window, 'settings@example.com')
+
+  await window.getByRole('link', { name: '设置' }).click()
+  await window.getByLabel('时区').fill('Asia/Tokyo')
+  await window.getByLabel('新监控的默认连续失败阈值').fill('2')
+  await window.getByRole('button', { name: '保存设置' }).click()
+  await expect(window.getByText(/设置已保存/)).toBeVisible()
+
+  // Leaving the page and coming back shows what was stored, not the defaults.
+  await window.getByRole('link', { name: '监控' }).click()
+  await window.getByRole('link', { name: '设置' }).click()
+
+  await expect(window.getByLabel('时区')).toHaveValue('Asia/Tokyo')
+  await expect(window.getByLabel('新监控的默认连续失败阈值')).toHaveValue('2')
+
+  // A new monitor form is pre-filled from the saved setting.
+  await window.getByRole('link', { name: '监控' }).click()
+  await expect(window.getByLabel('连续失败阈值')).toHaveValue('2')
+})
+
 test('the agent actions read the same data as the window', async ({ acde, app }) => {
   const window = app!
 

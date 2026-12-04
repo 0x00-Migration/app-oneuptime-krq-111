@@ -10,6 +10,7 @@ import {
   createSession,
   createStatusPage,
   createUser,
+  DEFAULT_SETTINGS,
   deleteMonitor,
   deleteSession,
   deleteStatusPage,
@@ -17,18 +18,23 @@ import {
   findUserBySession,
   firstProjectOf,
   getMonitor,
+  getSettings,
+  isTimeZone,
   listIncidents,
   listMonitors,
   listStatusPages,
   publicStatusPage,
   purgeExpiredSessions,
   recentStatuses,
+  SETTINGS_KEYS,
   setIncidentState,
   setStatusPageMonitors,
   touchLastLogin,
   updateMonitor,
+  updateSettings,
   type MonitorRecord,
   type ProjectRecord,
+  type SettingsRecord,
   type UserRecord,
 } from './repository'
 import { hashPassword, hashToken, newSessionToken, parseCookies, serializeCookie, expiredCookie, verifyPassword } from './security'
@@ -312,10 +318,11 @@ export function createApi(context: ApiContext) {
     const session = await requireSession(request)
 
     if (method === 'GET' && path === '/api/bootstrap') {
-      const [monitors, incidents, statusPages] = await Promise.all([
+      const [monitors, incidents, statusPages, settings] = await Promise.all([
         listMonitors(database, session.project.id),
         listIncidents(database, session.project.id),
         listStatusPages(database, session.project.id),
+        getSettings(database, session.project.id),
       ])
 
       return json({
@@ -324,8 +331,39 @@ export function createApi(context: ApiContext) {
         monitors,
         incidents,
         statusPages,
+        settings,
         probe: probe.stats(),
       })
+    }
+
+    if (path === '/api/settings' && method === 'GET') {
+      return json({ settings: await getSettings(database, session.project.id) })
+    }
+
+    if (path === '/api/settings' && method === 'PATCH') {
+      const body = await readJson(request)
+      const patch: Partial<SettingsRecord> = {}
+
+      for (const key of SETTINGS_KEYS) {
+        if (!(key in body)) continue
+
+        if (key === 'timeZone') {
+          const value = requireString(body[key], key, 64)
+          if (!isTimeZone(value)) throw new ApiError(400, 'invalid_time_zone', `unknown time zone: ${value}`)
+          patch.timeZone = value
+        } else if (key === 'defaultIntervalSeconds') {
+          patch.defaultIntervalSeconds = requireInteger(body[key], key, 15, 86400)
+        } else if (key === 'defaultFailureThreshold') {
+          patch.defaultFailureThreshold = requireInteger(body[key], key, 1, 20)
+        } else if (key === 'statusPageShowTrend') {
+          if (typeof body[key] !== 'boolean') throw new ApiError(400, 'invalid_setting', `${key} must be a boolean`)
+          patch.statusPageShowTrend = body[key]
+        }
+      }
+
+      if (Object.keys(patch).length === 0) throw new ApiError(400, 'nothing_to_update', 'no known setting in the body')
+
+      return json({ settings: await updateSettings(database, session.project.id, patch) })
     }
 
     if (path === '/api/monitors' && method === 'GET') {
@@ -334,7 +372,10 @@ export function createApi(context: ApiContext) {
 
     if (path === '/api/monitors' && method === 'POST') {
       const body = await readJson(request)
-      const existing = await listMonitors(database, session.project.id)
+      const [existing, settings] = await Promise.all([
+        listMonitors(database, session.project.id),
+        getSettings(database, session.project.id),
+      ])
       if (existing.length >= MAX_MONITORS_PER_PROJECT) {
         throw new ApiError(409, 'too_many_monitors', `a project can hold ${MAX_MONITORS_PER_PROJECT} monitors`)
       }
@@ -346,8 +387,20 @@ export function createApi(context: ApiContext) {
         url: normalizeUrl(body.url),
         method: optionalString(body.method, 'method', 6)?.toUpperCase() ?? 'GET',
         timeoutMs: requireInteger(body.timeoutMs, 'timeoutMs', 1000, 60000, 10000),
-        intervalSeconds: requireInteger(body.intervalSeconds, 'intervalSeconds', 15, 86400, 60),
-        failureThreshold: requireInteger(body.failureThreshold, 'failureThreshold', 1, 20, 3),
+        intervalSeconds: requireInteger(
+          body.intervalSeconds,
+          'intervalSeconds',
+          15,
+          86400,
+          settings.defaultIntervalSeconds,
+        ),
+        failureThreshold: requireInteger(
+          body.failureThreshold,
+          'failureThreshold',
+          1,
+          20,
+          settings.defaultFailureThreshold,
+        ),
         expectedStatusCode: requireInteger(body.expectedStatusCode, 'expectedStatusCode', 0, 599, 200),
       })
 
@@ -536,20 +589,54 @@ export function createApi(context: ApiContext) {
     }
 
     try {
-      if (url.pathname.startsWith('/api/public/status/')) {
-        const slug = url.pathname.slice('/api/public/status/'.length)
-        const page = await publicStatusPage(database, slug)
-        if (!page) throw new ApiError(404, 'no_status_page', 'no such public status page')
-        return json({ name: page.page.name, description: page.page.description, monitors: page.monitors })
-      }
+      if (url.pathname.startsWith('/api/public/status/') || url.pathname.startsWith('/status/')) {
+        const isHtml = url.pathname.startsWith('/status/')
+        const slug = isHtml
+          ? url.pathname.slice('/status/'.length).replace(/\/$/, '')
+          : url.pathname.slice('/api/public/status/'.length)
 
-      if (url.pathname.startsWith('/status/') && request.method === 'GET') {
-        const slug = url.pathname.slice('/status/'.length).replace(/\/$/, '')
+        if (isHtml && request.method !== 'GET') {
+          return new Response('method not allowed', { status: 405, headers: { allow: 'GET' } })
+        }
+
         const page = await publicStatusPage(database, slug)
-        if (!page) return new Response(renderNotFound(), { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } })
-        return new Response(renderStatusPage(page), {
-          status: 200,
-          headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+
+        if (!page) {
+          if (isHtml) {
+            return new Response(renderNotFound(), { status: 404, headers: { 'content-type': 'text/html; charset=utf-8' } })
+          }
+          throw new ApiError(404, 'no_status_page', 'no such public status page')
+        }
+
+        const settings = await getSettings(database, page.page.projectId)
+        const availability = new Map<string, { successRate: number; checks: number }>()
+
+        if (settings.statusPageShowTrend) {
+          const from = Date.now() - 24 * 3_600_000
+
+          for (const monitor of page.monitors) {
+            const summary = await events.summary({ monitorIds: [monitor.id], from })
+            if (summary.count > 0 && summary.successRate !== null) {
+              availability.set(monitor.id, { successRate: summary.successRate, checks: summary.count })
+            }
+          }
+        }
+
+        if (isHtml) {
+          return new Response(renderStatusPage(page, settings, availability), {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+          })
+        }
+
+        return json({
+          name: page.page.name,
+          description: page.page.description,
+          timeZone: settings.timeZone,
+          monitors: page.monitors.map((monitor) => ({
+            ...monitor,
+            availability: availability.get(monitor.id) ?? null,
+          })),
         })
       }
 
@@ -574,15 +661,30 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;')
 }
 
-function formatTime(value: string | null): string {
+function formatTime(value: string | null, timeZone: string): string {
   if (!value) return 'never'
-  return new Date(value).toISOString().replace('T', ' ').slice(0, 19) + ' UTC'
+
+  const formatted = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(new Date(value))
+
+  return `${formatted.replace(',', '')} ${timeZone}`
 }
 
-export function renderStatusPage(page: {
-  page: { name: string; slug: string; description: string }
-  monitors: MonitorRecord[]
-}): string {
+export function renderStatusPage(
+  page: {
+    page: { name: string; slug: string; description: string }
+    monitors: MonitorRecord[]
+  },
+  settings: SettingsRecord = DEFAULT_SETTINGS,
+  availability: Map<string, { successRate: number; checks: number }> = new Map(),
+): string {
   const monitors = page.monitors
   const down = monitors.filter((monitor) => monitor.currentStatus === 'offline')
   const headline = monitors.length === 0 ? 'No monitors yet' : down.length === 0 ? 'All systems operational' : `${down.length} of ${monitors.length} monitors down`
@@ -592,11 +694,15 @@ export function renderStatusPage(page: {
     .map((monitor) => {
       const label = monitor.currentStatus === 'online' ? 'Operational' : monitor.currentStatus === 'paused' ? 'Paused' : 'Down'
       const latency = monitor.lastResponseTimeMs === null ? '—' : `${monitor.lastResponseTimeMs} ms`
+      const stats = availability.get(monitor.id)
+      const uptime = stats
+        ? ` · 24h uptime ${(stats.successRate * 100).toFixed(1)}% (${stats.checks} checks)`
+        : ''
 
       return `        <li class="monitor ${monitor.currentStatus}">
           <div>
             <p class="name">${escapeHtml(monitor.name)}</p>
-            <p class="meta"><span class="url">${escapeHtml(monitor.url)}</span> · last check ${escapeHtml(formatTime(monitor.lastCheckedAt))} · ${escapeHtml(latency)}</p>
+            <p class="meta"><span class="url">${escapeHtml(monitor.url)}</span> · last check ${escapeHtml(formatTime(monitor.lastCheckedAt, settings.timeZone))} · ${escapeHtml(latency)}${escapeHtml(uptime)}</p>
           </div>
           <p class="badge"><span aria-hidden="true">●</span> ${escapeHtml(label)}</p>
         </li>`

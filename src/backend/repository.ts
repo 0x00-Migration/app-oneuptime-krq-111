@@ -580,6 +580,81 @@ export async function publicStatusPage(
   }
 }
 
+/* --------------------------------------------------------------- settings */
+
+/**
+ * Preferences the app remembers per project. They are ordinary rows, so they
+ * survive a restart the same way monitors do, and every default that a monitor
+ * form shows comes from here rather than from a hard-coded literal.
+ */
+export interface SettingsRecord {
+  timeZone: string
+  defaultIntervalSeconds: number
+  defaultFailureThreshold: number
+  statusPageShowTrend: boolean
+}
+
+export const DEFAULT_SETTINGS: SettingsRecord = {
+  timeZone: 'Asia/Shanghai',
+  defaultIntervalSeconds: 60,
+  defaultFailureThreshold: 3,
+  statusPageShowTrend: true,
+}
+
+export const SETTINGS_KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof SettingsRecord)[]
+
+export function isTimeZone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value })
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function getSettings(database: Database, projectId: string): Promise<SettingsRecord> {
+  const result = await database.query<{ key: string; value: unknown }>(
+    'select "key", "value" from "ProjectSetting" where "projectId" = $1',
+    [projectId],
+  )
+
+  const settings: SettingsRecord = { ...DEFAULT_SETTINGS }
+
+  for (const row of result.rows) {
+    const key = row.key as keyof SettingsRecord
+    if (!(key in DEFAULT_SETTINGS)) continue
+
+    // jsonb arrives already decoded: a JSON string becomes a JS string, numbers
+    // and booleans keep their type. Comparing against the default's type is
+    // enough to reject a row that no longer matches the setting's shape.
+    if (typeof row.value !== typeof DEFAULT_SETTINGS[key]) continue
+
+    Object.assign(settings, { [key]: row.value })
+  }
+
+  return settings
+}
+
+export async function updateSettings(
+  database: Database,
+  projectId: string,
+  patch: Partial<SettingsRecord>,
+): Promise<SettingsRecord> {
+  for (const [key, value] of Object.entries(patch)) {
+    if (!(key in DEFAULT_SETTINGS) || value === undefined) continue
+
+    await database.query(
+      `insert into "ProjectSetting" ("projectId", "key", "value")
+       values ($1, $2, $3::jsonb)
+       on conflict ("projectId", "key") do update
+         set "value" = excluded."value", "updatedAt" = now()`,
+      [projectId, key, JSON.stringify(value)],
+    )
+  }
+
+  return getSettings(database, projectId)
+}
+
 export async function countRows(database: Database): Promise<Record<string, number>> {
   const tables = ['User', 'Project', 'Monitor', 'MonitorStatus', 'Incident', 'StatusPage']
   const counts: Record<string, number> = {}

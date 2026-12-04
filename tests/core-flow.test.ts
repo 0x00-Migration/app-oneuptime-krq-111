@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { createApi } from '../src/backend/api'
 import { CompatibleCache } from '../src/backend/cache'
 import { openDatabase, type Database } from '../src/backend/db'
+import { EventStore } from '../src/backend/events'
 import { ProbeRunner } from '../src/backend/probe'
 import { ensureRuntime } from '../src/backend/runtime'
 
@@ -52,10 +53,14 @@ async function harness(): Promise<Harness> {
   await ensureRuntime(dataRoot)
 
   const database = await openDatabase(dataRoot)
+  const events = new EventStore(dataRoot)
+  await events.init()
+
   const route = createApi({
     database,
     cache: new CompatibleCache(),
-    probe: new ProbeRunner(database, { intervalMs: 60000 }),
+    probe: new ProbeRunner(database, { events, intervalMs: 60000 }),
+    events,
     dataRoot,
     upstream: { version: '18.3.0', commit: 'cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c', license: 'Apache-2.0' },
   })
@@ -207,10 +212,14 @@ describe('OneUptime core flows on the Dopame backend', () => {
     await context.database.close()
 
     const reopened = await openDatabase(context.dataRoot)
+    const reopenedEvents = new EventStore(context.dataRoot)
+    await reopenedEvents.init()
+
     const restarted = createApi({
       database: reopened,
       cache: new CompatibleCache(),
-      probe: new ProbeRunner(reopened, { intervalMs: 60000 }),
+      probe: new ProbeRunner(reopened, { events: reopenedEvents, intervalMs: 60000 }),
+      events: reopenedEvents,
       dataRoot: context.dataRoot,
       upstream: { version: '18.3.0', commit: 'cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c', license: 'Apache-2.0' },
     })
@@ -229,6 +238,89 @@ describe('OneUptime core flows on the Dopame backend', () => {
     expect(status.rows[0]?.n).toBe(4)
 
     await reopened.close()
+  }, 120000)
+
+  test('settings persist across a restart and drive new monitor defaults', async () => {
+    const context = await harness()
+
+    const registered = await call(context, '/api/auth/register', {
+      method: 'POST',
+      cookie: null,
+      body: { email: 'settings@example.com', name: 'Settings', password: 'a-long-enough-password' },
+    })
+
+    context.cookie = sessionCookie(registered.headers)
+
+    const initial = await call(context, '/api/settings')
+    expect(initial.status).toBe(200)
+    expect(initial.body.settings).toEqual({
+      timeZone: 'Asia/Shanghai',
+      defaultIntervalSeconds: 60,
+      defaultFailureThreshold: 3,
+      statusPageShowTrend: true,
+    })
+
+    const patched = await call(context, '/api/settings', {
+      method: 'PATCH',
+      body: {
+        timeZone: 'Asia/Tokyo',
+        defaultIntervalSeconds: 45,
+        defaultFailureThreshold: 2,
+        statusPageShowTrend: false,
+      },
+    })
+
+    expect(patched.status).toBe(200)
+    expect(patched.body.settings.timeZone).toBe('Asia/Tokyo')
+    expect(patched.body.settings.defaultFailureThreshold).toBe(2)
+
+    // A monitor created without explicit values takes the new defaults.
+    const created = await call(context, '/api/monitors', {
+      method: 'POST',
+      body: { name: 'Defaults', url: `${origin}/ok` },
+    })
+
+    expect(created.status).toBe(201)
+    expect(created.body.monitor.intervalSeconds).toBe(45)
+    expect(created.body.monitor.failureThreshold).toBe(2)
+
+    const bogus = await call(context, '/api/settings', {
+      method: 'PATCH',
+      body: { timeZone: 'Mars/Olympus' },
+    })
+
+    expect(bogus.status).toBe(400)
+    expect(bogus.body.error.code).toBe('invalid_time_zone')
+
+    // Close the database, reopen the same data directory: the settings are
+    // still there, which is what "改一项设置，退出再打开" checks.
+    await context.database.close()
+
+    const reopenedDatabase = await openDatabase(context.dataRoot)
+    const reopenedEvents = new EventStore(context.dataRoot)
+    await reopenedEvents.init()
+
+    const reopened = createApi({
+      database: reopenedDatabase,
+      cache: new CompatibleCache(),
+      probe: new ProbeRunner(reopenedDatabase, { events: reopenedEvents, intervalMs: 60000 }),
+      events: reopenedEvents,
+      dataRoot: context.dataRoot,
+      upstream: { version: '18.3.0', commit: 'cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c', license: 'Apache-2.0' },
+    })
+
+    const afterRestart = await reopened(new Request('http://localhost/api/settings', { headers: { cookie: context.cookie } }))
+    const body = (await afterRestart.json()) as { settings: Record<string, unknown> }
+
+    expect(afterRestart.status).toBe(200)
+    expect(body.settings).toEqual({
+      timeZone: 'Asia/Tokyo',
+      defaultIntervalSeconds: 45,
+      defaultFailureThreshold: 2,
+      statusPageShowTrend: false,
+    })
+
+    await reopenedDatabase.close()
   }, 120000)
 
   test('rejects invalid input instead of storing it', async () => {

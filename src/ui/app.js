@@ -62,11 +62,23 @@ async function api(path, options = {}) {
   return payload
 }
 
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const dateFormats = new Map()
+
+function formatterFor(timeZone) {
+  if (!dateFormats.has(timeZone)) {
+    try {
+      dateFormats.set(timeZone, new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium', timeZone }))
+    } catch {
+      dateFormats.set(timeZone, new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' }))
+    }
+  }
+
+  return dateFormats.get(timeZone)
+}
 
 function formatDate(value) {
   if (!value) return '从未'
-  return dateFormat.format(new Date(value))
+  return formatterFor(state.data?.settings?.timeZone ?? 'Asia/Shanghai').format(new Date(value))
 }
 
 function formatLatency(value) {
@@ -136,6 +148,7 @@ function parseRoute() {
   if (parts[0] === 'status-pages') return { name: 'status-pages' }
   if (parts[0] === 'status' && parts[1]) return { name: 'public-status', slug: parts[1] }
   if (parts[0] === 'runtime') return { name: 'runtime' }
+  if (parts[0] === 'settings') return { name: 'settings' }
 
   return { name: 'monitors' }
 }
@@ -144,6 +157,7 @@ const NAV = [
   { name: 'monitors', href: '#/monitors', label: '监控' },
   { name: 'incidents', href: '#/incidents', label: '故障' },
   { name: 'status-pages', href: '#/status-pages', label: '状态页' },
+  { name: 'settings', href: '#/settings', label: '设置' },
   { name: 'runtime', href: '#/runtime', label: '运行状态' },
 ]
 
@@ -300,8 +314,22 @@ function monitorsView() {
 
   const name = el('input', { id: 'monitor-name', type: 'text', required: true, placeholder: 'API 健康检查' })
   const url = el('input', { id: 'monitor-url', type: 'url', required: true, placeholder: 'https://example.com/health' })
-  const interval = el('input', { id: 'monitor-interval', type: 'number', value: '60', min: '15', max: '86400', step: '5' })
-  const threshold = el('input', { id: 'monitor-threshold', type: 'number', value: '3', min: '1', max: '20' })
+  const defaults = state.data?.settings ?? { defaultIntervalSeconds: 60, defaultFailureThreshold: 3 }
+  const interval = el('input', {
+    id: 'monitor-interval',
+    type: 'number',
+    value: String(defaults.defaultIntervalSeconds),
+    min: '15',
+    max: '86400',
+    step: '5',
+  })
+  const threshold = el('input', {
+    id: 'monitor-threshold',
+    type: 'number',
+    value: String(defaults.defaultFailureThreshold),
+    min: '1',
+    max: '20',
+  })
   const expected = el('input', { id: 'monitor-expected', type: 'number', value: '200', min: '0', max: '599' })
 
   const form = el(
@@ -881,6 +909,118 @@ async function publicStatusView(slug) {
   ]
 }
 
+function settingsView() {
+  const settings = state.data?.settings ?? {
+    timeZone: 'Asia/Shanghai',
+    defaultIntervalSeconds: 60,
+    defaultFailureThreshold: 3,
+    statusPageShowTrend: true,
+  }
+
+  const timeZone = el('input', {
+    id: 'settings-timezone',
+    type: 'text',
+    value: settings.timeZone,
+    list: 'settings-timezone-options',
+    required: true,
+    autocomplete: 'off',
+  })
+  const interval = el('input', {
+    id: 'settings-interval',
+    type: 'number',
+    value: String(settings.defaultIntervalSeconds),
+    min: '15',
+    max: '86400',
+    step: '5',
+    required: true,
+  })
+  const threshold = el('input', {
+    id: 'settings-threshold',
+    type: 'number',
+    value: String(settings.defaultFailureThreshold),
+    min: '1',
+    max: '20',
+    required: true,
+  })
+  const showTrend = el('input', { id: 'settings-trend', type: 'checkbox', checked: settings.statusPageShowTrend })
+
+  const zones = [
+    'Asia/Shanghai',
+    'Asia/Tokyo',
+    'Asia/Singapore',
+    'Europe/London',
+    'Europe/Berlin',
+    'America/New_York',
+    'America/Los_Angeles',
+    'UTC',
+  ]
+
+  const form = el(
+    'form',
+    {
+      class: 'stack',
+      onsubmit: async (event) => {
+        event.preventDefault()
+        flash('')
+
+        try {
+          const result = await api('/api/settings', {
+            method: 'PATCH',
+            body: {
+              timeZone: timeZone.value.trim(),
+              defaultIntervalSeconds: Number(interval.value),
+              defaultFailureThreshold: Number(threshold.value),
+              statusPageShowTrend: showTrend.checked,
+            },
+          })
+
+          state.data = { ...state.data, settings: result.settings }
+          render()
+          flash('设置已保存。退出应用再打开，这些值仍然在。', 'ok')
+        } catch (error) {
+          flash(error.message)
+        }
+      },
+    },
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'settings-timezone' }, '时区'),
+      timeZone,
+      el('datalist', { id: 'settings-timezone-options' }, zones.map((zone) => el('option', { value: zone }))),
+      el('p', { class: 'hint' }, '监控检查时间、状态页上的时间都按这个时区显示。'),
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'settings-interval' }, '新监控的默认间隔（秒）'),
+      interval,
+      el('p', { class: 'hint' }, '新建监控时表单预填这个值，最短 15 秒。'),
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'settings-threshold' }, '新监控的默认连续失败阈值'),
+      threshold,
+      el('p', { class: 'hint' }, '达到这个次数才自动建故障，已有监控不受影响。'),
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'settings-trend' }, el('span', {}, '状态页显示近 24 小时可用率')),
+      showTrend,
+      el('p', { class: 'hint' }, '关掉后公开状态页只显示当前状态，不显示 24 小时统计。'),
+    ),
+    el('div', { class: 'form-actions' }, el('button', { class: 'primary', type: 'submit' }, '保存设置')),
+  )
+
+  return [
+    el('h1', {}, '设置'),
+    el('p', { class: 'lede' }, '这些设置保存在数据目录里，和监控数据一起持久化。'),
+    el('div', { class: 'card' }, form),
+  ]
+}
+
 async function runtimeView() {
   let status
 
@@ -962,6 +1102,7 @@ async function render() {
     else if (state.route.name === 'incidents') content = incidentsView()
     else if (state.route.name === 'status-pages') content = statusPagesView()
     else if (state.route.name === 'public-status') content = await publicStatusView(state.route.slug)
+    else if (state.route.name === 'settings') content = settingsView()
     else if (state.route.name === 'runtime') content = await runtimeView()
     else content = monitorsView()
   } catch (error) {

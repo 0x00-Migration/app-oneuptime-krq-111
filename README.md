@@ -72,16 +72,29 @@ WHERE monitor_id = '<monitor-id>' AND timestamp >= now() - INTERVAL 1 DAY
 | 失败自动建故障 | 连续失败达到 `failureThreshold` 时创建 `Monitor Down` 故障，且同一监控只保留一条未解决故障；恢复后自动置为 `Resolved` |
 | 状态页显示监控 | 状态页可勾选监控，公开链接 `/status/<slug>` 服务端渲染，未登录也能访问 |
 
+## 设置与持久化
+
+「设置」页有四项，写进 `ProjectSetting` 表，和监控数据一起落在 `ACDE_APP_DATA/pgdata`：
+
+| 设置 | 作用 |
+| --- | --- |
+| 时区 | 界面与公开状态页的时间显示都按这个时区 |
+| 新监控的默认间隔 | 新建监控表单预填这个值 |
+| 新监控的默认连续失败阈值 | 新建监控表单预填这个值 |
+| 状态页显示近 24 小时可用率 | 关掉后公开状态页只显示当前状态 |
+
+`tests/core-flow.test.ts` 的 `settings persist across a restart...` 用例改完设置后关闭数据库、重开同一个数据目录，再断言四项值原样返回；`e2e/oneuptime.e2e.ts` 在真实窗口里改设置、离开页面再回来，确认表单显示的是存下来的值。
+
 列式事件存储另有一组验证：`tests/events.test.ts` 覆盖追加、跨天分区、聚合、并发写不串位、重启后仍可读、SQL 子集以及对损坏分区的拒绝；构建产物上 `GET /api/monitors/<id>/trend` 与 `POST /api/clickhouse` 都返回真实聚合结果。
 
 本地验证：
 
 ```sh
 bun install
-bun test            # 单元 + 端到端流程 + 事件存储，29 项
+bun test            # 单元 + 端到端流程 + 事件存储 + 设置，30 项
 acdev check --platform linux
 acdev build
-acdev test e2e      # 真实窗口内跑完注册、监控、故障、状态页与 actions
+acdev test e2e      # 真实窗口内跑完注册、监控、故障、状态页、设置与 actions，4 项
 ```
 
 手工验证（构建产物）：
@@ -93,7 +106,7 @@ ACDE_APP_DATA=/tmp/ou-data ACDE_APP_SOCKETS=/tmp/ou-sock \
 curl --unix-socket /tmp/ou-sock/3000.sock http://localhost/api/health
 ```
 
-打开应用后：注册 → 添加一个指向测试接口的监控 → 点「立即检查」看到状态变化 → 在「故障」页看到自动创建的故障 → 在「状态页」勾选监控并打开公开链接。
+打开应用后：注册 → 添加一个指向测试接口的监控 → 点「立即检查」看到状态变化 → 在「故障」页看到自动创建的故障 → 在「状态页」勾选监控并打开公开链接 → 在「设置」页改一项设置，退出应用再打开，值仍在。
 
 ## 数据落地
 
@@ -107,7 +120,7 @@ $ACDE_APP_DATA/
 └── logs/
 ```
 
-关闭应用再打开，监控、检查历史、故障、状态页和登录会话都保留；`tests/core-flow.test.ts` 会关闭并重新打开数据库后再次断言。检查事件另外由 `tests/events.test.ts` 验证：新建 `EventStore` 读同一目录能取回之前的行，追加后行数继续增长。
+关闭应用再打开，监控、检查历史、故障、状态页、设置和登录会话都保留；`tests/core-flow.test.ts` 会关闭并重新打开数据库后再次断言。检查事件另外由 `tests/events.test.ts` 验证：新建 `EventStore` 读同一目录能取回之前的行，追加后行数继续增长。
 
 ## 总管
 
