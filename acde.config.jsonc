@@ -12,9 +12,72 @@
   "services": [],
   "requests": [],
   "schemes": [],
+  "actions": [
+    {
+      "name": "list_monitors",
+      "description": "List the HTTP monitors of the project together with their current status and last check.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "monitors": { "type": "array", "items": { "type": "object" } } },
+        "required": ["monitors"]
+      },
+      "annotations": { "readOnly": true }
+    },
+    {
+      "name": "create_monitor",
+      "description": "Create an HTTP monitor that the in-process probe checks on an interval.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Display name of the monitor." },
+          "url": { "type": "string", "description": "Absolute http or https URL to check." },
+          "intervalSeconds": { "type": "integer", "minimum": 15, "maximum": 86400, "description": "Seconds between checks, 60 by default." },
+          "failureThreshold": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Consecutive failures before an incident is created, 3 by default." },
+          "expectedStatusCode": { "type": "integer", "minimum": 0, "maximum": 599, "description": "Status code that counts as up; 0 accepts 2xx-3xx, 200 by default." }
+        },
+        "required": ["name", "url"],
+        "additionalProperties": false
+      },
+      "annotations": { "destructive": false }
+    },
+    {
+      "name": "check_monitor",
+      "description": "Run one HTTP check for a monitor right now and return its result.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "monitorId": { "type": "string", "description": "Id of the monitor to check." } },
+        "required": ["monitorId"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": false }
+    },
+    {
+      "name": "list_incidents",
+      "description": "List incidents of the project, newest first.",
+      "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+      "outputSchema": {
+        "type": "object",
+        "properties": { "incidents": { "type": "array", "items": { "type": "object" } } },
+        "required": ["incidents"]
+      },
+      "annotations": { "readOnly": true }
+    },
+    {
+      "name": "get_status_page",
+      "description": "Read a public status page by slug, including the monitors it shows.",
+      "inputSchema": {
+        "type": "object",
+        "properties": { "slug": { "type": "string", "description": "Slug of the status page." } },
+        "required": ["slug"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": true }
+    }
+  ],
   "backend": {
     "entry": "src/server.ts",
     "port": 3000,
-    "files": ["src/backend"]
+    "files": ["src/backend/vendor/pglite", "src/backend/db/migrations"]
   }
 }

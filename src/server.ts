@@ -1,47 +1,56 @@
-import { ensureRuntime, migrationStatus } from './backend/runtime.mjs'
+import { createApi } from './backend/api'
+import { CompatibleCache } from './backend/cache'
+import { openDatabase } from './backend/db'
+import { ProbeRunner } from './backend/probe'
+import { ensureRuntime } from './backend/runtime'
 
-const runtimePromise = ensureRuntime()
+/**
+ * Boot order matters: the data directory and secret first, then PostgreSQL
+ * (migrations run inside `openDatabase`), then the probe loop, then HTTP. The
+ * promise is created once, so concurrent requests share one boot.
+ */
+const ready = (async () => {
+  const runtime = await ensureRuntime()
+  const database = await openDatabase(runtime.dataRoot)
+  const cache = new CompatibleCache()
+  const probe = new ProbeRunner(database)
 
-function json(value: unknown, status = 200): Response {
-  return Response.json(value, {
-    status,
-    headers: {
-      'cache-control': 'no-store',
-      'content-type': 'application/json; charset=utf-8',
-    },
+  probe.start()
+
+  const route = createApi({
+    database,
+    cache,
+    probe,
+    dataRoot: runtime.dataRoot,
+    upstream: runtime.upstream,
   })
-}
+
+  const shutdown = async (): Promise<void> => {
+    probe.stop()
+    await database.close().catch(() => {})
+    process.exit(0)
+  }
+
+  process.once('SIGTERM', () => void shutdown())
+  process.once('SIGINT', () => void shutdown())
+
+  console.log(`[oneuptime] backend ready, data at ${runtime.dataRoot}`)
+
+  return { route, runtime, database, probe, cache }
+})()
+
+ready.catch((error) => {
+  console.error('[oneuptime] backend failed to start', error)
+})
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url)
-
-    if (request.method !== 'GET') {
-      return json({ error: 'method_not_allowed' }, 405)
-    }
-
     try {
-      const runtime = await runtimePromise
-
-      if (url.pathname === '/api/health') {
-        return json({
-          status: 'ok',
-          service: 'oneuptime-dopame-adapter',
-          upstreamVersion: runtime.upstreamVersion,
-          persistenceInitialized: true,
-        })
-      }
-
-      if (url.pathname === '/api/migration/status') {
-        return json(migrationStatus(runtime))
-      }
-
-      return json({ error: 'not_found' }, 404)
+      const { route } = await ready
+      return await route(request)
     } catch (error) {
-      return json({
-        error: 'runtime_initialization_failed',
-        message: error instanceof Error ? error.message : String(error),
-      }, 500)
+      const message = error instanceof Error ? error.message : String(error)
+      return Response.json({ error: { code: 'not_ready', message } }, { status: 503 })
     }
   },
 }

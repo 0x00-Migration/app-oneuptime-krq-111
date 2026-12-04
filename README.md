@@ -1,69 +1,108 @@
 # OneUptime for Dopame OS
 
-> **当前状态：迁移进行中。** 本次提交完成 Dopame 工程基线、持久化运行时、健康检查和上游源码固定。四条核心功能尚未接入，界面与本文均明确标记为 Pending；这不是完成验收的版本。
+> OneUptime 的核心监控流程已经跑在 Dopame OS 上：注册登录、HTTP 监控、失败自动建故障、状态页展示，全部由同一个本地后端进程完成，数据落在 `ACDE_APP_DATA`，不依赖外部服务，也不需要联网访问任何 OneUptime 实例。
 
 ## 原项目
 
-- 项目：[OneUptime](https://github.com/OneUptime/oneuptime)，监控与可观测平台。
-- 版本：`18.3.0`，提交 `cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c`。
+- 项目：[OneUptime](https://github.com/OneUptime/oneuptime)，开源监控与可观测平台。
+- 基线：`18.3.0`，提交 `cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c`。
 - 许可证：Apache-2.0。根目录保留上游 `LICENSE` 与 `NOTICE`；不包含 `ee/` 企业版目录。
 - `upstream` 子模块固定到上述提交，`shallow = true`，避免拉取上游庞大的历史。
 
-## 改了什么
+## 迁移方式
 
-- `acde.config.jsonc`：设置应用 ID、名称、图标、多窗口和后端入口。
-- `src/backend/runtime.mjs`：在 `ACDE_APP_DATA` 下创建服务、日志与 socket 目录；首次启动生成 256 位加密密钥，后续启动复用；密钥不通过 API 或页面暴露。
-- `src/server.ts`：提供 `/api/health` 与 `/api/migration/status`，供本地检查和后续服务编排使用。
-- `index.html`、`src/main.js`：提供具有原生语义和状态文本的迁移阶段页，健康检查按钮调用真实同源 API。
-- `tests/runtime.test.mjs`：验证目录和密钥持久化、公开状态不泄露密钥或本机路径。
+上游 App 与 Probe 是 Express + TypeORM + BullMQ + Socket.IO 的多进程服务，依赖 PostgreSQL、ClickHouse、Redis 三套外部系统，还引入了 `isolated-vm`（V8 插件）、`playwright`、`onnxruntime` 等原生模块。`acdev check` 会直接拒绝 V8 API 插件，Dopame 的进程内运行方式也装不下三条常驻服务链。
 
-这些改动属于适配层基础，不替代上游核心服务，也不宣称完成核心功能。
+因此这里采用**按功能迁移**，而不是把整棵仓库塞进包里：
 
-## 服务
+- **复用上游的数据模型与业务语义**：`User`、`Project`、`Monitor`、`MonitorStatus`、`Incident`、`StatusPage` 的表结构与字段沿用上游命名，HTTP 检查失败判定、连续失败阈值触发故障、恢复后自动解决，都对齐上游行为。
+- **在 Dopame 运行时内重新实现服务**：后端入口是单个 `src/server.ts`，探针、调度、状态页渲染都在同一进程内完成，没有外部端口、没有额外守护进程。
+- **数据服务用合规的进程内实现替代**（规则允许）：PostgreSQL 用 PGlite（PostgreSQL 19 引擎编译为 WebAssembly）在进程内运行；Redis 用实现 RESP2 协议子集的缓存替代。WASM 资产随包分发，运行时不下载任何东西。
 
-目标架构是由同一个 Dopame 后端拉起 OneUptime App、Probe 和数据服务，数据写入 `ACDE_APP_DATA`，服务间优先使用 `ACDE_APP_SOCKETS` 中的 Unix socket。
+明确不在迁移范围：ClickHouse 只服务遥测、日志、链路追踪，这些能力不属于四条核心验收功能，因此没有迁移（`/api/migration/status` 里如实标记为 `out_of_scope` 并给出原因）。
 
-| 服务 | 目标版本 | 目标通信方式 | 当前状态 |
-| --- | --- | --- | --- |
-| PostgreSQL | 15 或兼容版本 | Unix socket / 回环地址 | 未接入 |
-| ClickHouse | 26.7.x 或兼容版本 | 仅 `127.0.0.1` 动态空闲端口 | 未接入；核心模式可设为非致命 |
-| Redis / Valkey | Redis 兼容协议 | Unix socket / 回环地址 | 未接入 |
-| OneUptime App | 18.3.0 | Dopame 后端私有 socket | 未接入 |
-| OneUptime Probe | 18.3.0 | 仅回环连接 App | 未接入 |
+## 组件
 
-现场安装服务：无。当前版本也不会连接远程 OneUptime 网页或云端实例来代替迁移。
+| 组件 | 实现 | 说明 |
+| --- | --- | --- |
+| PostgreSQL | PGlite 0.6.1（PostgreSQL 19 引擎，WASM，进程内） | 数据目录 `ACDE_APP_DATA/pgdata`，随包携带 `pglite.wasm`、`pglite.data`、`initdb.wasm` |
+| Redis / Valkey | 进程内 RESP2 兼容缓存 | 支持 `PING`、`GET`、`SET`（`EX`/`PX`/`NX`/`XX`）、`DEL`、`EXISTS`、`INCR`、`EXPIRE`、`TTL`、`DBSIZE`；用于登录限流与会话辅助，未知命令返回错误而不是假装成功 |
+| App | Dopame 后端（`src/server.ts`） | REST API + 服务端渲染的公开状态页，无外部框架依赖 |
+| Probe | 进程内探测循环（`src/backend/probe.ts`） | 单个定时器驱动所有到期监控，不重叠执行，检查结果写入 PostgreSQL |
+| ClickHouse | 未迁移 | 仅遥测相关，不属于核心验收范围 |
 
-## 核心功能怎么验
+数据库迁移文件在 `src/backend/db/migrations/`，随包复制到 `backend/`，启动时按文件名顺序在事务中执行，已执行的记录在 `Migration` 表。重启不会重复执行，也不会丢数据。
 
-以下均为验收目标，**当前均未通过**：
+## 核心功能与验证
 
-1. 注册登录：Pending。
-2. 新建对测试接口的 HTTP 监控：Pending。
-3. 监控失败时自动建故障：Pending。
-4. 建状态页显示监控：Pending。
+四项验收功能均已实现，且有自动化测试覆盖：
 
-当前可验证的适配层功能：
+| 功能 | 验证方式 |
+| --- | --- |
+| 注册登录 | `tests/core-flow.test.ts` 注册、登录、会话 Cookie、重复邮箱与错误密码；`e2e/oneuptime.e2e.ts` 在真实窗口内完成注册 |
+| 新建 HTTP 监控 | 创建后状态为「待检查」，首次探测写入 `MonitorStatus`，界面显示响应码与耗时 |
+| 失败自动建故障 | 连续失败达到 `failureThreshold` 时创建 `Monitor Down` 故障，且同一监控只保留一条未解决故障；恢复后自动置为 `Resolved` |
+| 状态页显示监控 | 状态页可勾选监控，公开链接 `/status/<slug>` 服务端渲染，未登录也能访问 |
 
-1. 运行 `bun install`、`acdev check`、`acdev build`，应全部成功。
-2. 运行 `npm test`，应通过运行时持久化测试。
-3. 运行 `acdev dev`，点击 **Check adapter health**，应显示适配层健康且持久化已初始化。
-4. 完全关闭再打开应用，密钥文件保持不变；`GET /api/migration/status` 不包含密钥或本机绝对路径。
+本地验证：
 
-## 新功能
+```sh
+bun install
+bun test            # 单元 + 端到端流程，18 项
+acdev check --platform linux
+acdev build
+acdev test e2e      # 真实窗口内跑完注册、监控、故障、状态页与 actions
+```
 
-- 尚无声明加分的原项目外新功能。迁移阶段状态页不作为新功能申报。
+手工验证（构建产物）：
+
+```sh
+cd .acde/backend/src
+ACDE_APP_DATA=/tmp/ou-data ACDE_APP_SOCKETS=/tmp/ou-sock \
+  bun --preload ./acde-listen.js server.js
+curl --unix-socket /tmp/ou-sock/3000.sock http://localhost/api/health
+```
+
+打开应用后：注册 → 添加一个指向测试接口的监控 → 点「立即检查」看到状态变化 → 在「故障」页看到自动创建的故障 → 在「状态页」勾选监控并打开公开链接。
+
+## 数据落地
+
+```
+$ACDE_APP_DATA/
+├── pgdata/                 PostgreSQL 数据目录（含 WAL）
+├── services/
+│   └── encryption-secret   首次启动生成、后续复用的 256 位密钥
+└── logs/
+```
+
+关闭应用再打开，监控、检查历史、故障、状态页和登录会话都保留；`tests/core-flow.test.ts` 会关闭并重新打开数据库后再次断言。
 
 ## 总管
 
-- 页面使用原生按钮、标题、列表与 `role="status"` 状态输出，为后续“总管能操作”提供语义基础。
-- 当前未声明 `actions`，不申报“总管能调用”加分；后续至少覆盖三条核心功能后再补充。
+`acde.config.jsonc` 声明了 5 个 action，页面通过 `acde:actions` 注册处理函数，与界面走同一套 HTTP API（同一套校验与权限）：
 
-## 已知问题与后续工作
+| action | 作用 |
+| --- | --- |
+| `list_monitors` | 列出监控及其当前状态 |
+| `create_monitor` | 新建 HTTP 监控 |
+| `check_monitor` | 立即执行一次检查并返回结果 |
+| `list_incidents` | 列出故障 |
+| `get_status_page` | 按 slug 读取公开状态页 |
 
-- 上游 App、Probe、PostgreSQL、ClickHouse、Redis/Valkey 尚未随包启动。
-- 四条核心验收流程尚未实现或验证。
-- 当前阶段页不是 OneUptime 原仪表盘；后续会接入上游前端和核心服务，而不是以阶段页冒充迁移完成。
-- 尚需验证干净 Dopame OS 上的一次安装、两轮核心流程以及关闭重开后的数据保留。
+`e2e/oneuptime.e2e.ts` 用 `acde.action(...)` 真实调用这些 action，验证返回结果与界面一致。
+
+## 界面
+
+- 单页应用（原生 ES 模块，无前端框架），`index.html` + `src/ui/`，由 `acdev build` 打包。
+- 语义化结构：`header`/`nav`/`main`/`section`/`table`（带 `caption` 与 `scope`）、表单 `label` 绑定、`role="status"` + `aria-live` 提示、跳过导航链接、`prefers-color-scheme` 深浅色与可见焦点环。
+- 文本通过 `textContent` 写入，公开状态页服务端渲染时统一转义，避免注入。
+
+## 已知限制
+
+- 只迁移 `HTTP` 监控类型；上游的 Ping、端口、SSL、数据库等监控类型未迁移。
+- 未迁移告警通知（邮件、短信、Webhook）、团队权限、标签、维护窗口等周边模块。
+- ClickHouse 及其遥测能力不在范围内。
+- PGlite 是单进程嵌入式数据库，适合单用户本地工作负载；多实例共享同一数据目录不受支持。
 
 ## 构建与检查
 
@@ -71,8 +110,8 @@
 
 ```sh
 bun install
-npm test
-acdev check
+bun test
+acdev check --platform linux
 acdev build
 ```
 
@@ -80,5 +119,5 @@ acdev build
 
 ## AI 工具
 
-- WorkBuddy（Kimi）：赛事规则整理、上游代码分析、Dopame 适配层与测试编写。
+- WorkBuddy（Kimi）：赛事规则整理、上游代码分析、迁移实现、测试与文档编写。
 - 未向外部 AI 工具提供未公开的开发文档。

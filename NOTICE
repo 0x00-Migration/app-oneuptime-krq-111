@@ -11,3 +11,11 @@ Portions of this software are licensed as follows:
   component.
 * Content outside of the above mentioned directories or restrictions above is
   available under the "Apache License, Version 2.0" as defined in "LICENSE".
+
+---
+
+This Dopame OS migration bundles the following third-party components:
+
+* PGlite (@electric-sql/pglite) 0.6.1 — Apache License 2.0, Copyright (c)
+  Electric DB Limited. The WebAssembly build embeds the PostgreSQL engine,
+  which is licensed under the PostgreSQL License.

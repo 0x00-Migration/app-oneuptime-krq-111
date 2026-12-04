@@ -1,0 +1,897 @@
+const state = {
+  session: null,
+  data: null,
+  route: { name: 'monitors' },
+  detail: null,
+  authMode: 'login',
+  authError: null,
+  busy: false,
+}
+
+/* ------------------------------------------------------------------ utils */
+
+function el(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag)
+
+  for (const [key, value] of Object.entries(attributes || {})) {
+    if (value === null || value === undefined || value === false) continue
+
+    if (key === 'class') node.className = value
+    else if (key === 'text') node.textContent = String(value)
+    else if (key === 'value') node.value = value
+    else if (key === 'dataset') Object.assign(node.dataset, value)
+    else if (key.startsWith('on') && typeof value === 'function') {
+      node.addEventListener(key.slice(2).toLowerCase(), value)
+    } else if (value === true) node.setAttribute(key, '')
+    else node.setAttribute(key, String(value))
+  }
+
+  for (const child of children.flat(4)) {
+    if (child === null || child === undefined || child === false) continue
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)))
+  }
+
+  return node
+}
+
+async function api(path, options = {}) {
+  const init = { method: options.method || 'GET', credentials: 'same-origin', headers: {} }
+
+  if (options.body !== undefined) {
+    init.headers['content-type'] = 'application/json'
+    init.body = JSON.stringify(options.body)
+  }
+
+  const response = await fetch(path, init)
+  const text = await response.text()
+  let payload = null
+
+  try {
+    payload = text ? JSON.parse(text) : null
+  } catch {
+    payload = null
+  }
+
+  if (!response.ok) {
+    const error = new Error(payload?.error?.message || `请求失败（HTTP ${response.status}）`)
+    error.code = payload?.error?.code || 'request_failed'
+    error.status = response.status
+    throw error
+  }
+
+  return payload
+}
+
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+
+function formatDate(value) {
+  if (!value) return '从未'
+  return dateFormat.format(new Date(value))
+}
+
+function formatLatency(value) {
+  return value === null || value === undefined ? '—' : `${value} ms`
+}
+
+function statusLabel(status) {
+  if (status === 'online') return '正常'
+  if (status === 'offline') return '故障'
+  if (status === 'paused') return '已暂停'
+  return '待检查'
+}
+
+function monitorPill(monitor) {
+  if (monitor.lastCheckedAt === null && monitor.currentStatus === 'pending') return pill('paused', '待检查')
+  if (monitor.currentStatus === 'online') return pill('online', '正常')
+  if (monitor.currentStatus === 'offline') return pill('offline', '故障')
+  if (monitor.currentStatus === 'paused') return pill('paused', '已暂停')
+  return pill('paused', '待检查')
+}
+
+function incidentLabel(state_) {
+  if (state_ === 'Resolved') return '已解决'
+  if (state_ === 'Acknowledged') return '已确认'
+  return '进行中'
+}
+
+function pill(className, text) {
+  return el('span', { class: `pill ${className}` }, el('span', { 'aria-hidden': 'true' }, '●'), text)
+}
+
+/* ---------------------------------------------------------------- startup */
+
+async function boot() {
+  try {
+    const session = await api('/api/auth/me')
+    state.session = session
+    await refresh()
+  } catch (error) {
+    if (error.status !== 401) console.error(error)
+    state.session = null
+  }
+
+  render()
+}
+
+async function refresh() {
+  const data = await api('/api/bootstrap')
+  state.data = data
+  state.session = { user: data.user, project: data.project }
+}
+
+function flash(message, kind = 'error') {
+  const region = document.getElementById('flash')
+  if (!region) return
+
+  region.replaceChildren(message ? el('p', { class: `alert ${kind}` }, message) : '')
+}
+
+/* ----------------------------------------------------------------- router */
+
+function parseRoute() {
+  const parts = location.hash.replace(/^#/, '').split('/').filter(Boolean)
+
+  if (parts[0] === 'monitors' && parts[1]) return { name: 'monitor', id: parts[1] }
+  if (parts[0] === 'incidents') return { name: 'incidents' }
+  if (parts[0] === 'status-pages') return { name: 'status-pages' }
+  if (parts[0] === 'status' && parts[1]) return { name: 'public-status', slug: parts[1] }
+  if (parts[0] === 'runtime') return { name: 'runtime' }
+
+  return { name: 'monitors' }
+}
+
+const NAV = [
+  { name: 'monitors', href: '#/monitors', label: '监控' },
+  { name: 'incidents', href: '#/incidents', label: '故障' },
+  { name: 'status-pages', href: '#/status-pages', label: '状态页' },
+  { name: 'runtime', href: '#/runtime', label: '运行状态' },
+]
+
+/* ------------------------------------------------------------------ views */
+
+function authView() {
+  const isRegister = state.authMode === 'register'
+
+  const email = el('input', { id: 'auth-email', type: 'email', name: 'email', autocomplete: 'username', required: true })
+  const password = el('input', {
+    id: 'auth-password',
+    type: 'password',
+    name: 'password',
+    autocomplete: isRegister ? 'new-password' : 'current-password',
+    required: true,
+    minlength: 8,
+  })
+  const name = el('input', { id: 'auth-name', type: 'text', name: 'name', autocomplete: 'name', required: true })
+
+  const form = el(
+    'form',
+    {
+      class: 'stack',
+      novalidate: true,
+      onsubmit: async (event) => {
+        event.preventDefault()
+        state.busy = true
+        state.authError = null
+
+        try {
+          const body = { email: email.value, password: password.value }
+          if (isRegister) body.name = name.value
+
+          await api(isRegister ? '/api/auth/register' : '/api/auth/login', { method: 'POST', body })
+          await boot()
+        } catch (error) {
+          state.authError = error.message
+          state.busy = false
+          render()
+        }
+      },
+    },
+    state.authError ? el('p', { class: 'alert error', role: 'alert' }, state.authError) : null,
+    el('div', { class: 'field' }, el('label', { for: 'auth-email' }, '邮箱'), email),
+    isRegister ? el('div', { class: 'field' }, el('label', { for: 'auth-name' }, '姓名'), name) : null,
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'auth-password' }, '密码'),
+      password,
+      el('p', { class: 'hint' }, '至少 8 个字符。'),
+    ),
+    el(
+      'div',
+      { class: 'form-actions' },
+      el('button', { class: 'primary', type: 'submit', disabled: state.busy }, isRegister ? '创建账号' : '登录'),
+    ),
+  )
+
+  return el(
+    'main',
+    { class: 'auth', id: 'main' },
+    el('h1', {}, 'OneUptime'),
+    el('p', { class: 'lede' }, '监控、故障与状态页，运行在 Dopame OS 本地。'),
+    el(
+      'div',
+      { class: 'tabs', role: 'tablist', 'aria-label': '登录或注册' },
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': String(!isRegister),
+          onclick: () => {
+            state.authMode = 'login'
+            state.authError = null
+            render()
+          },
+        },
+        '登录',
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': String(isRegister),
+          onclick: () => {
+            state.authMode = 'register'
+            state.authError = null
+            render()
+          },
+        },
+        '注册',
+      ),
+    ),
+    el('div', { class: 'card' }, form),
+  )
+}
+
+function shell(content) {
+  const user = state.session?.user
+
+  return [
+    el(
+      'header',
+      { class: 'topbar' },
+      el('p', { class: 'brand' }, 'OneUptime', el('span', {}, state.data?.project?.name || '')),
+      el(
+        'nav',
+        { class: 'nav', 'aria-label': '主导航' },
+        NAV.map((item) =>
+          el(
+            'a',
+            {
+              href: item.href,
+              'aria-current': state.route.name === item.name || (item.name === 'monitors' && state.route.name === 'monitor') ? 'page' : null,
+            },
+            item.label,
+          ),
+        ),
+      ),
+      el(
+        'div',
+        { class: 'account' },
+        el('span', {}, user ? user.email : ''),
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'link',
+            onclick: async () => {
+              await api('/api/auth/logout', { method: 'POST' }).catch(() => {})
+              state.session = null
+              state.data = null
+              location.hash = ''
+              render()
+            },
+          },
+          '退出',
+        ),
+      ),
+    ),
+    el('main', { id: 'main' }, el('div', { id: 'flash', role: 'status', 'aria-live': 'polite' }), content),
+  ]
+}
+
+function loadingView() {
+  return el('p', { class: 'muted', role: 'status' }, '加载中…')
+}
+
+function monitorsView() {
+  const monitors = state.data?.monitors ?? []
+
+  const name = el('input', { id: 'monitor-name', type: 'text', required: true, placeholder: 'API 健康检查' })
+  const url = el('input', { id: 'monitor-url', type: 'url', required: true, placeholder: 'https://example.com/health' })
+  const interval = el('input', { id: 'monitor-interval', type: 'number', value: '60', min: '15', max: '86400', step: '5' })
+  const threshold = el('input', { id: 'monitor-threshold', type: 'number', value: '3', min: '1', max: '20' })
+  const expected = el('input', { id: 'monitor-expected', type: 'number', value: '200', min: '0', max: '599' })
+
+  const form = el(
+    'form',
+    {
+      class: 'grid-form',
+      onsubmit: async (event) => {
+        event.preventDefault()
+        flash('')
+
+        try {
+          await api('/api/monitors', {
+            method: 'POST',
+            body: {
+              name: name.value,
+              url: url.value,
+              intervalSeconds: Number(interval.value),
+              failureThreshold: Number(threshold.value),
+              expectedStatusCode: Number(expected.value),
+            },
+          })
+
+          await refresh()
+          render()
+          flash('监控已创建，正在等待首次探测结果。', 'ok')
+        } catch (error) {
+          flash(error.message)
+        }
+      },
+    },
+    el('div', { class: 'field' }, el('label', { for: 'monitor-name' }, '名称'), name),
+    el('div', { class: 'field' }, el('label', { for: 'monitor-url' }, 'URL'), url),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'monitor-interval' }, '间隔（秒）'),
+      interval,
+      el('p', { class: 'hint' }, '最短 15 秒。'),
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'monitor-threshold' }, '连续失败阈值'),
+      threshold,
+      el('p', { class: 'hint' }, '达到后自动建故障。'),
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'monitor-expected' }, '期望状态码'),
+      expected,
+      el('p', { class: 'hint' }, '0 表示接受 2xx–3xx。'),
+    ),
+    el('div', { class: 'form-actions' }, el('button', { class: 'primary', type: 'submit' }, '添加 HTTP 监控')),
+  )
+
+  const rows = monitors.map((monitor) =>
+    el(
+      'tr',
+      {},
+      el('td', {}, monitorPill(monitor)),
+      el(
+        'td',
+        {},
+        el('a', { href: `#/monitors/${monitor.id}` }, monitor.name),
+        el('p', { class: 'hint mono' }, monitor.url),
+      ),
+      el('td', { class: 'mono' }, formatLatency(monitor.lastResponseTimeMs)),
+      el('td', { class: 'small muted' }, formatDate(monitor.lastCheckedAt)),
+      el(
+        'td',
+        {},
+        el(
+          'div',
+          { class: 'row-actions' },
+          el(
+            'button',
+            {
+              type: 'button',
+              onclick: async (event) => {
+                event.currentTarget.disabled = true
+                try {
+                  const result = await api(`/api/monitors/${monitor.id}/check`, { method: 'POST' })
+                  await refresh()
+                  render()
+                  flash(
+                    result.outcome.ok ? `检查成功：HTTP ${result.outcome.responseCode}，${result.outcome.responseTimeMs} ms` : `检查失败：${result.outcome.errorMessage}`,
+                    result.outcome.ok ? 'ok' : 'error',
+                  )
+                } catch (error) {
+                  flash(error.message)
+                }
+              },
+            },
+            '立即检查',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              onclick: async () => {
+                try {
+                  await api(`/api/monitors/${monitor.id}`, { method: 'PATCH', body: { isActive: monitor.currentStatus !== 'paused' } })
+                  await refresh()
+                  render()
+                } catch (error) {
+                  flash(error.message)
+                }
+              },
+            },
+            monitor.currentStatus === 'paused' ? '恢复' : '暂停',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'danger',
+              onclick: async () => {
+                if (!confirm(`删除监控「${monitor.name}」？相关检查记录和故障也会删除。`)) return
+                try {
+                  await api(`/api/monitors/${monitor.id}`, { method: 'DELETE' })
+                  await refresh()
+                  render()
+                } catch (error) {
+                  flash(error.message)
+                }
+              },
+            },
+            '删除',
+          ),
+        ),
+      ),
+    ),
+  )
+
+  return [
+    el('h1', {}, 'HTTP 监控'),
+    el('p', { class: 'lede' }, '探测由本进程内的探针按时执行，结果写入本地 PostgreSQL，不需要外部服务。'),
+    el('section', { class: 'card', 'aria-labelledby': 'new-monitor' }, el('h2', { id: 'new-monitor' }, '新增监控'), form),
+    el('h2', {}, '监控列表'),
+    monitors.length === 0
+      ? el('p', { class: 'empty' }, '还没有监控。添加一个 URL 就会开始探测。')
+      : el(
+          'table',
+          {},
+          el('caption', {}, `共 ${monitors.length} 个监控`),
+          el(
+            'thead',
+            {},
+            el(
+              'tr',
+              {},
+              el('th', { scope: 'col' }, '状态'),
+              el('th', { scope: 'col' }, '名称'),
+              el('th', { scope: 'col' }, '响应'),
+              el('th', { scope: 'col' }, '上次检查'),
+              el('th', { scope: 'col' }, el('span', { class: 'visually-hidden' }, '操作')),
+            ),
+          ),
+          el('tbody', {}, rows),
+        ),
+  ]
+}
+
+async function monitorView(id) {
+  if (!state.detail || state.detail.monitor.id !== id) {
+    state.detail = await api(`/api/monitors/${id}`)
+  }
+
+  const { monitor, statuses } = state.detail
+
+  return [
+    el('p', { class: 'small muted' }, el('a', { href: '#/monitors' }, '← 返回监控列表')),
+    el('h1', {}, monitor.name),
+    el(
+      'p',
+      { class: 'lede' },
+      el('span', { class: 'mono' }, monitor.url),
+    ),
+    el(
+      'div',
+      { class: 'card' },
+      el(
+        'dl',
+        { class: 'facts' },
+        el('dt', {}, '当前状态'),
+        el('dd', {}, monitorPill(monitor)),
+        el('dt', {}, '连续失败'),
+        el('dd', {}, `${monitor.consecutiveFailures} / ${monitor.failureThreshold}`),
+        el('dt', {}, '期望状态码'),
+        el('dd', {}, monitor.expectedStatusCode === 0 ? '2xx–3xx' : String(monitor.expectedStatusCode)),
+        el('dt', {}, '探测间隔'),
+        el('dd', {}, `${monitor.intervalSeconds} 秒`),
+        el('dt', {}, '超时'),
+        el('dd', {}, `${monitor.timeoutMs} ms`),
+        el('dt', {}, '上次检查'),
+        el('dd', {}, `${formatDate(monitor.lastCheckedAt)}（${formatLatency(monitor.lastResponseTimeMs)}）`),
+        el('dt', {}, '下次检查'),
+        el('dd', {}, formatDate(monitor.nextCheckAt)),
+      ),
+    ),
+    el('h2', {}, '最近检查'),
+    statuses.length === 0
+      ? el('p', { class: 'empty' }, '还没有检查记录。')
+      : el(
+          'table',
+          {},
+          el('caption', {}, `最近 ${statuses.length} 次`),
+          el(
+            'thead',
+            {},
+            el(
+              'tr',
+              {},
+              el('th', { scope: 'col' }, '结果'),
+              el('th', { scope: 'col' }, '状态码'),
+              el('th', { scope: 'col' }, '响应'),
+              el('th', { scope: 'col' }, '时间'),
+              el('th', { scope: 'col' }, '说明'),
+            ),
+          ),
+          el(
+            'tbody',
+            {},
+            statuses.map((status) =>
+              el(
+                'tr',
+                {},
+                el('td', {}, status.status === 'online' ? pill('online', '正常') : pill('offline', '失败')),
+                el('td', { class: 'mono' }, status.responseCode === null ? '—' : String(status.responseCode)),
+                el('td', { class: 'mono' }, formatLatency(status.responseTimeMs)),
+                el('td', { class: 'small muted' }, formatDate(status.checkedAt)),
+                el('td', { class: 'small' }, status.errorMessage || ''),
+              ),
+            ),
+          ),
+        ),
+  ]
+}
+
+function incidentsView() {
+  const incidents = state.data?.incidents ?? []
+
+  return [
+    el('h1', {}, '故障'),
+    el('p', { class: 'lede' }, '监控连续失败达到阈值时自动创建；恢复后自动解决。也可以手动确认或解决。'),
+    incidents.length === 0
+      ? el('p', { class: 'empty' }, '目前没有故障记录。')
+      : el(
+          'table',
+          {},
+          el('caption', {}, `共 ${incidents.length} 条`),
+          el(
+            'thead',
+            {},
+            el(
+              'tr',
+              {},
+              el('th', { scope: 'col' }, '状态'),
+              el('th', { scope: 'col' }, '标题'),
+              el('th', { scope: 'col' }, '严重度'),
+              el('th', { scope: 'col' }, '创建时间'),
+              el('th', { scope: 'col' }, el('span', { class: 'visually-hidden' }, '操作')),
+            ),
+          ),
+          el(
+            'tbody',
+            {},
+            incidents.map((incident) =>
+              el(
+                'tr',
+                {},
+                el('td', {}, pill(incident.currentState.toLowerCase(), incidentLabel(incident.currentState))),
+                el(
+                  'td',
+                  {},
+                  incident.title,
+                  incident.monitorId ? el('p', { class: 'hint' }, el('a', { href: `#/monitors/${incident.monitorId}` }, '查看监控')) : null,
+                  el('p', { class: 'hint' }, incident.description),
+                ),
+                el('td', { class: 'small' }, incident.severity),
+                el('td', { class: 'small muted' }, formatDate(incident.createdAt)),
+                el(
+                  'td',
+                  {},
+                  el(
+                    'div',
+                    { class: 'row-actions' },
+                    incident.currentState === 'Created'
+                      ? el(
+                          'button',
+                          {
+                            type: 'button',
+                            onclick: async () => {
+                              await api(`/api/incidents/${incident.id}/acknowledge`, { method: 'POST' }).catch((error) => flash(error.message))
+                              await refresh()
+                              render()
+                            },
+                          },
+                          '确认',
+                        )
+                      : null,
+                    incident.currentState !== 'Resolved'
+                      ? el(
+                          'button',
+                          {
+                            type: 'button',
+                            onclick: async () => {
+                              await api(`/api/incidents/${incident.id}/resolve`, { method: 'POST' }).catch((error) => flash(error.message))
+                              await refresh()
+                              render()
+                            },
+                          },
+                          '解决',
+                        )
+                      : null,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+  ]
+}
+
+function statusPagesView() {
+  const pages = state.data?.statusPages ?? []
+  const monitors = state.data?.monitors ?? []
+  const name = el('input', { id: 'status-page-name', type: 'text', required: true, placeholder: '公开状态页' })
+
+  const form = el(
+    'form',
+    {
+      class: 'inline',
+      onsubmit: async (event) => {
+        event.preventDefault()
+        flash('')
+
+        try {
+          await api('/api/status-pages', { method: 'POST', body: { name: name.value } })
+          await refresh()
+          render()
+          flash('状态页已创建。', 'ok')
+        } catch (error) {
+          flash(error.message)
+        }
+      },
+    },
+    el('div', { class: 'field', style: 'flex:1;min-width:220px' }, el('label', { for: 'status-page-name' }, '状态页名称'), name),
+    el('button', { class: 'primary', type: 'submit' }, '创建状态页'),
+  )
+
+  const cards = pages.map((page) => {
+    const selected = new Set(page.monitors.map((monitor) => monitor.id))
+
+    return el(
+      'section',
+      { class: 'card', 'aria-labelledby': `page-${page.id}` },
+      el('h2', { id: `page-${page.id}`, style: 'margin-top:0' }, page.name),
+      el(
+        'p',
+        { class: 'hint' },
+        '公开链接：',
+        el('a', { href: `#/status/${page.slug}` }, `/status/${page.slug}`),
+        page.isPublic ? '' : '（当前非公开）',
+      ),
+      el(
+        'form',
+        {
+          onsubmit: async (event) => {
+            event.preventDefault()
+            const monitorIds = [...event.currentTarget.querySelectorAll('input[type="checkbox"]:checked')].map((input) => input.value)
+
+            try {
+              await api(`/api/status-pages/${page.id}/monitors`, { method: 'PUT', body: { monitorIds } })
+              await refresh()
+              render()
+              flash('状态页包含的监控已保存。', 'ok')
+            } catch (error) {
+              flash(error.message)
+            }
+          },
+        },
+        el(
+          'fieldset',
+          { style: 'border:0;padding:0;margin:0 0 12px' },
+          el('legend', { class: 'small muted', style: 'padding:0 0 8px' }, '在此状态页展示的监控'),
+          monitors.length === 0
+            ? el('p', { class: 'hint' }, '先在「监控」里添加监控。')
+            : el(
+                'ul',
+                { class: 'checklist' },
+                monitors.map((monitor) =>
+                  el(
+                    'li',
+                    {},
+                    el('input', {
+                      type: 'checkbox',
+                      id: `sp-${page.id}-${monitor.id}`,
+                      value: monitor.id,
+                      checked: selected.has(monitor.id),
+                    }),
+                    el('label', { for: `sp-${page.id}-${monitor.id}` }, `${monitor.name}（${statusLabel(monitor.currentStatus)}）`),
+                  ),
+                ),
+              ),
+        ),
+        el(
+          'div',
+          { class: 'form-actions' },
+          el('button', { type: 'submit', class: 'primary' }, '保存'),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'danger',
+              onclick: async () => {
+                if (!confirm(`删除状态页「${page.name}」？`)) return
+                await api(`/api/status-pages/${page.id}`, { method: 'DELETE' }).catch((error) => flash(error.message))
+                await refresh()
+                render()
+              },
+            },
+            '删除状态页',
+          ),
+        ),
+      ),
+    )
+  })
+
+  return [
+    el('h1', {}, '状态页'),
+    el('p', { class: 'lede' }, '状态页把选中的监控聚合成一个可以分享的页面，数据同样来自本地 PostgreSQL。'),
+    el('section', { class: 'card', 'aria-labelledby': 'new-status-page', style: 'margin-bottom:20px' }, el('h2', { id: 'new-status-page', style: 'margin-top:0' }, '新建状态页'), form),
+    pages.length === 0 ? el('p', { class: 'empty' }, '还没有状态页。') : el('h2', {}, '已有状态页'),
+    ...cards,
+  ]
+}
+
+async function publicStatusView(slug) {
+  let payload
+
+  try {
+    payload = await api(`/api/public/status/${encodeURIComponent(slug)}`)
+  } catch (error) {
+    return [el('h1', {}, '状态页'), el('p', { class: 'alert error', role: 'alert' }, error.message), el('p', {}, el('a', { href: '#/status-pages' }, '← 返回状态页列表'))]
+  }
+
+  const down = payload.monitors.filter((monitor) => monitor.currentStatus === 'offline')
+
+  return [
+    el('p', { class: 'small muted' }, el('a', { href: '#/status-pages' }, '← 返回状态页列表')),
+    el('h1', {}, payload.name),
+    el('p', { class: 'lede' }, payload.description || '服务运行状态。'),
+    el(
+      'p',
+      {
+        class: `status-hero ${payload.monitors.length === 0 ? 'neutral' : down.length === 0 ? 'ok' : 'bad'}`,
+        role: 'status',
+        'aria-live': 'polite',
+      },
+      payload.monitors.length === 0 ? '还没有监控' : down.length === 0 ? '所有监控正常' : `${down.length} / ${payload.monitors.length} 个监控故障`,
+    ),
+    payload.monitors.length === 0
+      ? el('p', { class: 'empty' }, '这个状态页还没有选中任何监控。')
+      : el(
+          'ul',
+          { class: 'status-list' },
+          payload.monitors.map((monitor) =>
+            el(
+              'li',
+              {},
+              el(
+                'div',
+                {},
+                el('p', {}, monitor.name),
+                el(
+                  'p',
+                  { class: 'small muted mono' },
+                  `${monitor.url} · 上次检查 ${formatDate(monitor.lastCheckedAt)}`,
+                ),
+              ),
+              monitorPill(monitor),
+            ),
+          ),
+        ),
+    el('p', { class: 'hint' }, `直接访问 /status/${slug} 可以得到同样的公开页面。`),
+  ]
+}
+
+async function runtimeView() {
+  let status
+
+  try {
+    status = await api('/api/migration/status')
+  } catch (error) {
+    return [el('h1', {}, '运行状态'), el('p', { class: 'alert error', role: 'alert' }, error.message)]
+  }
+
+  const serviceRows = Object.entries(status.services).map(([name, info]) =>
+    el(
+      'tr',
+      {},
+      el('td', { class: 'mono' }, name),
+      el('td', {}, info.implementation),
+      el('td', {}, info.status === 'ready' ? pill('online', '就绪') : pill('acknowledged', '未迁移')),
+      el('td', { class: 'small muted' }, info.reason || ''),
+    ),
+  )
+
+  return [
+    el('h1', {}, '运行状态'),
+    el('p', { class: 'lede' }, '迁移后的组件实现与数据落地位置，用于核对“随包运行”的范围。'),
+    el(
+      'div',
+      { class: 'card' },
+      el(
+        'dl',
+        { class: 'facts' },
+        el('dt', {}, '上游版本'),
+        el('dd', {}, `${status.upstream.version}（${status.upstream.license}）`),
+        el('dt', {}, '上游提交'),
+        el('dd', { class: 'mono' }, status.upstream.commit),
+        el('dt', {}, '数据目录'),
+        el('dd', { class: 'mono' }, status.persistence.dataRoot),
+        el('dt', {}, '引擎'),
+        el('dd', { class: 'mono' }, status.engine || '—'),
+      ),
+    ),
+    el('h2', {}, '组件'),
+    el(
+      'table',
+      {},
+      el('caption', {}, '所有数据都在本机，不依赖外部服务'),
+      el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, '组件'), el('th', { scope: 'col' }, '实现'), el('th', { scope: 'col' }, '状态'), el('th', { scope: 'col' }, '说明'))),
+      el('tbody', {}, serviceRows),
+    ),
+    el('h2', {}, '数据库迁移'),
+    el('ul', {}, status.persistence.migrations.map((name) => el('li', { class: 'mono small' }, name))),
+    el('h2', {}, '数据量'),
+    el(
+      'table',
+      {},
+      el('thead', {}, el('tr', {}, el('th', { scope: 'col' }, '表'), el('th', { scope: 'col' }, '行数'))),
+      el(
+        'tbody',
+        {},
+        Object.entries(status.persistence.rows).map(([table, count]) => el('tr', {}, el('td', { class: 'mono' }, table), el('td', {}, String(count)))),
+      ),
+    ),
+  ]
+}
+
+/* ----------------------------------------------------------------- render */
+
+async function render() {
+  const app = document.getElementById('app')
+  state.route = parseRoute()
+
+  if (!state.session) {
+    app.replaceChildren(authView())
+    document.title = 'OneUptime · 登录'
+    return
+  }
+
+  let content
+  try {
+    if (state.route.name === 'monitor') content = await monitorView(state.route.id)
+    else if (state.route.name === 'incidents') content = incidentsView()
+    else if (state.route.name === 'status-pages') content = statusPagesView()
+    else if (state.route.name === 'public-status') content = await publicStatusView(state.route.slug)
+    else if (state.route.name === 'runtime') content = await runtimeView()
+    else content = monitorsView()
+  } catch (error) {
+    content = [el('h1', {}, '出错了'), el('p', { class: 'alert error', role: 'alert' }, error.message)]
+  }
+
+  app.replaceChildren(...shell(content))
+  document.title = `OneUptime · ${state.route.name}`
+}
+
+window.addEventListener('hashchange', () => {
+  state.detail = null
+  void render()
+})
+
+void boot()
+
+// The agent-facing actions live in their own module: it imports `acde:actions`,
+// which only exists inside the Dopame runtime.
+void import('./actions.js')
+  .then((module) => module.register())
+  .catch(() => {})
