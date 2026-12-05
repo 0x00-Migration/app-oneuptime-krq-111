@@ -367,6 +367,7 @@ function monitorsView() {
     max: '20',
   })
   const expected = el('input', { id: 'monitor-expected', type: 'number', value: '200', min: '0', max: '599' })
+  const maxLatency = el('input', { id: 'monitor-maxlatency', type: 'number', min: '1', max: '60000', placeholder: '不限' })
 
   const form = el(
     'form',
@@ -385,6 +386,7 @@ function monitorsView() {
               intervalSeconds: Number(interval.value),
               failureThreshold: Number(threshold.value),
               expectedStatusCode: Number(expected.value),
+              maxResponseTimeMs: maxLatency.value.trim() === '' ? null : Number(maxLatency.value),
             },
           })
 
@@ -418,6 +420,13 @@ function monitorsView() {
       el('label', { for: 'monitor-expected' }, '期望状态码'),
       expected,
       el('p', { class: 'hint' }, '0 表示接受 2xx–3xx。'),
+    ),
+    el(
+      'div',
+      { class: 'field' },
+      el('label', { for: 'monitor-maxlatency' }, '响应时间上限（毫秒）'),
+      maxLatency,
+      el('p', { class: 'hint' }, '答案慢过这个耗时也算失败；留空表示不限。可用「测试接口」页的慢速接口验证。'),
     ),
     el('div', { class: 'form-actions' }, el('button', { class: 'primary', type: 'submit' }, '添加 HTTP 监控')),
   )
@@ -639,6 +648,8 @@ async function monitorView(id) {
         el('dd', {}, `${monitor.consecutiveFailures} / ${monitor.failureThreshold}`),
         el('dt', {}, '期望状态码'),
         el('dd', {}, monitor.expectedStatusCode === 0 ? '2xx–3xx' : String(monitor.expectedStatusCode)),
+        el('dt', {}, '响应时间上限'),
+        el('dd', {}, monitor.maxResponseTimeMs === null || monitor.maxResponseTimeMs === undefined ? '不限' : `${monitor.maxResponseTimeMs} ms`),
         el('dt', {}, '探测间隔'),
         el('dd', {}, `${monitor.intervalSeconds} 秒`),
         el('dt', {}, '超时'),

@@ -430,6 +430,10 @@ export function createApi(context: ApiContext) {
           settings.defaultFailureThreshold,
         ),
         expectedStatusCode: requireInteger(body.expectedStatusCode, 'expectedStatusCode', 0, 599, 200),
+        maxResponseTimeMs:
+          body.maxResponseTimeMs === undefined || body.maxResponseTimeMs === null
+            ? null
+            : requireInteger(body.maxResponseTimeMs, 'maxResponseTimeMs', 1, 60000),
       })
 
       // The probe loop picks the monitor up on its next tick; the page shows
@@ -464,6 +468,13 @@ export function createApi(context: ApiContext) {
         }
         if ('expectedStatusCode' in body) {
           patch.expectedStatusCode = requireInteger(body.expectedStatusCode, 'expectedStatusCode', 0, 599)
+        }
+        if ('maxResponseTimeMs' in body) {
+          // null clears the ceiling; sending the field empty means "no limit".
+          patch.maxResponseTimeMs =
+            body.maxResponseTimeMs === null
+              ? null
+              : requireInteger(body.maxResponseTimeMs, 'maxResponseTimeMs', 1, 60000)
         }
         if ('isActive' in body) patch.isActive = Boolean(body.isActive)
 

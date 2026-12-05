@@ -27,6 +27,8 @@ export interface MonitorRecord {
   intervalSeconds: number
   failureThreshold: number
   expectedStatusCode: number
+  /** Optional per-check ceiling; slower answers fail the check. Null = off. */
+  maxResponseTimeMs: number | null
   isActive: boolean
   currentStatus: 'pending' | 'online' | 'offline' | 'paused'
   consecutiveFailures: number
@@ -103,6 +105,7 @@ function mapMonitor(row: Record<string, unknown>): MonitorRecord {
     intervalSeconds: Number(row.intervalSeconds),
     failureThreshold: Number(row.failureThreshold),
     expectedStatusCode: Number(row.expectedStatusCode),
+    maxResponseTimeMs: row.maxResponseTimeMs === null || row.maxResponseTimeMs === undefined ? null : Number(row.maxResponseTimeMs),
     isActive: Boolean(row.isActive),
     currentStatus: row.currentStatus as MonitorRecord['currentStatus'],
     consecutiveFailures: Number(row.consecutiveFailures),
@@ -236,13 +239,14 @@ export async function createMonitor(
     intervalSeconds: number
     failureThreshold: number
     expectedStatusCode: number
+    maxResponseTimeMs: number | null
   },
 ): Promise<MonitorRecord> {
   const result = await database.query(
     `insert into "Monitor"
        ("projectId", "name", "description", "url", "method", "timeoutMs", "intervalSeconds",
-        "failureThreshold", "expectedStatusCode", "currentStatus", "nextCheckAt")
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending', now())
+        "failureThreshold", "expectedStatusCode", "maxResponseTimeMs", "currentStatus", "nextCheckAt")
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'pending', now())
      returning *`,
     [
       input.projectId,
@@ -254,6 +258,7 @@ export async function createMonitor(
       input.intervalSeconds,
       input.failureThreshold,
       input.expectedStatusCode,
+      input.maxResponseTimeMs,
     ],
   )
 
@@ -272,6 +277,7 @@ export async function updateMonitor(
     intervalSeconds: number
     failureThreshold: number
     expectedStatusCode: number
+    maxResponseTimeMs: number | null
     isActive: boolean
   }>,
 ): Promise<MonitorRecord | null> {
@@ -284,6 +290,7 @@ export async function updateMonitor(
     intervalSeconds: 'intervalSeconds',
     failureThreshold: 'failureThreshold',
     expectedStatusCode: 'expectedStatusCode',
+    maxResponseTimeMs: 'maxResponseTimeMs',
   }
 
   const assignments: string[] = []

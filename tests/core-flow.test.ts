@@ -399,6 +399,38 @@ describe('OneUptime core flows on the Dopame backend', () => {
     })
     expect(anonymous.status).toBe(401)
 
+    // A response-time ceiling turns a slow-but-200 answer into a failed
+    // check, which upstream never does: it only reports the latency.
+    const slow = await call(context, '/api/monitors', {
+      method: 'POST',
+      body: {
+        name: 'Slow monitor',
+        url: 'http://localhost:3000/mock/slow?delayMs=250',
+        failureThreshold: 1,
+        intervalSeconds: 30,
+        maxResponseTimeMs: 100,
+      },
+    })
+
+    expect(slow.status).toBe(201)
+    expect(slow.body.monitor.maxResponseTimeMs).toBe(100)
+
+    const slowCheck = await call(context, `/api/monitors/${slow.body.monitor.id}/check`, { method: 'POST' })
+    expect(slowCheck.body.outcome.ok).toBe(false)
+    expect(slowCheck.body.outcome.responseCode).toBe(200)
+    expect(slowCheck.body.outcome.errorMessage).toContain('Slower than 100 ms')
+    expect(slowCheck.body.incident.currentState).toBe('Created')
+
+    // Clearing the ceiling makes the same slow endpoint pass again.
+    const patched = await call(context, `/api/monitors/${slow.body.monitor.id}`, {
+      method: 'PATCH',
+      body: { maxResponseTimeMs: null },
+    })
+    expect(patched.body.monitor.maxResponseTimeMs).toBeNull()
+
+    const slowCheckAfter = await call(context, `/api/monitors/${slow.body.monitor.id}/check`, { method: 'POST' })
+    expect(slowCheckAfter.body.outcome.ok).toBe(true)
+
     resetMockState()
     await context.database.close()
   }, 120000)
@@ -421,6 +453,14 @@ describe('OneUptime core flows on the Dopame backend', () => {
 
     expect(badUrl.status).toBe(400)
     expect(badUrl.body.error.code).toBe('validation_error')
+
+    const badCeiling = await call(context, '/api/monitors', {
+      method: 'POST',
+      body: { name: 'Bad ceiling', url: `${origin}/ok`, maxResponseTimeMs: 99999 },
+    })
+
+    expect(badCeiling.status).toBe(400)
+    expect(badCeiling.body.error.code).toBe('validation_error')
 
     const shortPassword = await call(context, '/api/auth/register', {
       method: 'POST',

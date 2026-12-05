@@ -27,10 +27,16 @@ export interface CheckResult {
 /**
  * One HTTP check, with the semantics OneUptime's HTTP monitor uses: a status
  * code that does not match fails the check, a timeout or a transport error
- * fails it too, and the response time is what the check took end to end.
+ * fails it too, and the response time is what the check took end to end. On
+ * top of that, a monitor may set a response-time ceiling, and an answer
+ * slower than the ceiling fails the check as well — upstream only ever
+ * reports the latency, it never lets it decide the verdict.
  */
 export async function performHttpCheck(
-  monitor: Pick<MonitorRecord, 'url' | 'method' | 'timeoutMs' | 'expectedStatusCode'>,
+  monitor: Pick<
+    MonitorRecord,
+    'url' | 'method' | 'timeoutMs' | 'expectedStatusCode' | 'maxResponseTimeMs'
+  >,
 ): Promise<CheckOutcome> {
   const started = performance.now()
 
@@ -54,12 +60,20 @@ export async function performHttpCheck(
 
     const expected = monitor.expectedStatusCode
     const matched = expected === 0 ? response.status >= 200 && response.status < 400 : response.status === expected
+    const tooSlow = monitor.maxResponseTimeMs !== null && responseTimeMs > monitor.maxResponseTimeMs
+
+    let errorMessage: string | null = null
+    if (!matched) {
+      errorMessage = `Expected status ${expected === 0 ? '2xx-3xx' : expected}, received ${response.status}`
+    } else if (tooSlow) {
+      errorMessage = `Slower than ${monitor.maxResponseTimeMs} ms: took ${responseTimeMs} ms`
+    }
 
     return {
-      ok: matched,
+      ok: matched && !tooSlow,
       responseCode: response.status,
       responseTimeMs,
-      errorMessage: matched ? null : `Expected status ${expected === 0 ? '2xx-3xx' : expected}, received ${response.status}`,
+      errorMessage,
     }
   } catch (error) {
     const responseTimeMs = Math.max(0, Math.round(performance.now() - started))

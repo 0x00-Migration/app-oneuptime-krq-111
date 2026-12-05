@@ -34,7 +34,8 @@
           "url": { "type": "string", "description": "Absolute http or https URL to check." },
           "intervalSeconds": { "type": "integer", "minimum": 15, "maximum": 86400, "description": "Seconds between checks, 60 by default." },
           "failureThreshold": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Consecutive failures before an incident is created, 3 by default." },
-          "expectedStatusCode": { "type": "integer", "minimum": 0, "maximum": 599, "description": "Status code that counts as up; 0 accepts 2xx-3xx, 200 by default." }
+          "expectedStatusCode": { "type": "integer", "minimum": 0, "maximum": 599, "description": "Status code that counts as up; 0 accepts 2xx-3xx, 200 by default." },
+          "maxResponseTimeMs": { "type": "integer", "minimum": 1, "maximum": 60000, "description": "Optional response-time ceiling in milliseconds; a slower answer fails the check even with a good status code. Omit for no ceiling." }
         },
         "required": ["name", "url"],
         "additionalProperties": false

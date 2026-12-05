@@ -60,6 +60,7 @@ export function register() {
           intervalSeconds: args.intervalSeconds,
           failureThreshold: args.failureThreshold,
           expectedStatusCode: args.expectedStatusCode,
+          maxResponseTimeMs: args.maxResponseTimeMs,
         },
       })
 
