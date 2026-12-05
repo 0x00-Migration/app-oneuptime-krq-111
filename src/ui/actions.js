@@ -126,6 +126,46 @@ export function register() {
     }
   })
 
+  // Covers the fourth core flow end to end: build a status page and attach
+  // monitors to it, then report the public URL it can be opened at.
+  actions.handle('create_status_page', async (args) => {
+    try {
+      const created = await request('/api/status-pages', {
+        method: 'POST',
+        body: { name: args.name, slug: args.slug },
+      })
+
+      const page = created.statusPage
+
+      if (Array.isArray(args.monitorIds) && args.monitorIds.length > 0) {
+        const updated = await request(`/api/status-pages/${page.id}/monitors`, {
+          method: 'PUT',
+          body: { monitorIds: args.monitorIds },
+        })
+
+        page.monitors = updated.statusPage?.monitors ?? page.monitors
+      }
+
+      return {
+        ok: true,
+        output: {
+          statusPage: {
+            id: page.id,
+            name: page.name,
+            slug: page.slug,
+            url: `/status/${page.slug}`,
+            monitors: (page.monitors ?? []).map((monitor) => ({
+              id: monitor.id,
+              displayName: monitor.displayName,
+            })),
+          },
+        },
+      }
+    } catch (error) {
+      return failure(error, 'create_failed')
+    }
+  })
+
   // Reads the columnar event store: uptime percentages and response time
   // aggregates per hour, which the PostgreSQL status rows cannot answer.
   actions.handle('get_monitor_trend', async (args) => {

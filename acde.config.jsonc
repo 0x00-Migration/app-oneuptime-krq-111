@@ -76,6 +76,25 @@
       "annotations": { "readOnly": true }
     },
     {
+      "name": "create_status_page",
+      "description": "Create a status page, optionally attach monitors to it, and return its public slug and URL.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string", "description": "Display name of the status page." },
+          "slug": { "type": "string", "description": "Optional slug for the public URL; derived from the name when omitted." },
+          "monitorIds": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "Optional ids of monitors to show on the page."
+          }
+        },
+        "required": ["name"],
+        "additionalProperties": false
+      },
+      "annotations": { "readOnly": false }
+    },
+    {
       "name": "get_monitor_trend",
       "description": "Read the uptime and response-time trend of one monitor for the last N hours, aggregated per hour from the bundled columnar event store.",
       "inputSchema": {

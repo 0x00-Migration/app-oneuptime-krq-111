@@ -80,6 +80,97 @@ test('the settings page saves values the app keeps', async ({ app }) => {
   await expect(window.getByLabel('连续失败阈值')).toHaveValue('2')
 })
 
+test('the built-in test endpoints drive a failure drill end to end', async ({ app }) => {
+  const window = app!
+
+  await signUp(window, 'drill@example.com')
+
+  // The drill page lists the built-in endpoints.
+  await window.getByRole('link', { name: '测试接口' }).click()
+  await expect(window.getByRole('heading', { name: '内置测试接口' })).toBeVisible()
+  await expect(window.getByText('http://localhost:3000/mock/ok')).toBeVisible()
+
+  // A monitor on the controllable endpoint passes while it is healthy.
+  await window.getByRole('link', { name: '监控', exact: true }).click()
+  await window.getByLabel('名称').fill('Drill monitor')
+  await window.getByLabel('URL').fill('http://localhost:3000/mock/unstable')
+  await window.getByLabel('连续失败阈值').fill('1')
+  await window.getByRole('button', { name: '添加 HTTP 监控' }).click()
+  await expect(window.getByRole('cell', { name: 'Drill monitor' })).toBeVisible()
+
+  await window.getByRole('button', { name: '立即检查' }).click()
+  await expect(window.getByText(/检查成功/)).toBeVisible()
+
+  // Flip the drill switch: the same monitor fails and an incident appears.
+  await window.getByRole('link', { name: '测试接口' }).click()
+  await window.getByRole('button', { name: '开始演练（返回 503）' }).click()
+  await expect(window.getByText('当前状态：故障（返回 503）')).toBeVisible()
+
+  await window.getByRole('link', { name: '监控', exact: true }).click()
+  await window.getByRole('button', { name: '立即检查' }).click()
+  await expect(window.getByText(/检查失败/)).toBeVisible()
+
+  await window.getByRole('link', { name: '故障', exact: true }).click()
+  await expect(window.getByRole('cell', { name: 'Drill monitor is down' })).toBeVisible()
+
+  // End the drill: the monitor recovers and the incident resolves itself.
+  await window.getByRole('link', { name: '测试接口' }).click()
+  await window.getByRole('button', { name: '结束演练（恢复 200）' }).click()
+  await expect(window.getByText('当前状态：正常（返回 200）')).toBeVisible()
+
+  await window.getByRole('link', { name: '监控', exact: true }).click()
+  await window.getByRole('button', { name: '立即检查' }).click()
+  await expect(window.getByText(/检查成功/)).toBeVisible()
+
+  await window.getByRole('link', { name: '故障', exact: true }).click()
+  await expect(window.getByText('已解决')).toBeVisible()
+
+  // Deletion confirms in the page: the first click arms the button, the
+  // second one deletes (the runtime answers window.confirm with false).
+  await window.getByRole('link', { name: '监控', exact: true }).click()
+  await window.getByRole('button', { name: '删除' }).click()
+  await window.getByRole('button', { name: '确认删除「Drill monitor」？' }).click()
+  await expect(window.getByRole('cell', { name: 'Drill monitor' })).toBeHidden()
+})
+
+test('a response-time ceiling fails a slow answer, and actions can build a status page', async ({ app, acde }) => {
+  const window = app!
+
+  await signUp(window, 'latency@example.com')
+
+  await window.getByLabel('名称').fill('Slow endpoint monitor')
+  await window.getByLabel('URL').fill('http://localhost:3000/mock/slow?delayMs=3000')
+  await window.getByLabel('连续失败阈值').fill('1')
+  await window.getByLabel('响应时间上限（毫秒）').fill('1000')
+  await window.getByRole('button', { name: '添加 HTTP 监控' }).click()
+  await expect(window.getByRole('cell', { name: 'Slow endpoint monitor' })).toBeVisible()
+
+  // The slow endpoint answers 200, but slower than the ceiling: a failure.
+  await window.getByRole('button', { name: '立即检查' }).click()
+  await expect(window.getByText(/Slower than 1000 ms/)).toBeVisible({ timeout: 20000 })
+  await expect(window.getByText(/检查失败/)).toBeVisible({ timeout: 20000 })
+
+  // The agent path covers the fourth core flow: build a status page that
+  // shows the monitors, then read it back by slug.
+  const listed = await acde.action('oneuptime', 'list_monitors', {})
+  const monitorIds = (listed.output as any).monitors.map((monitor: any) => monitor.id)
+
+  const created = await acde.action('oneuptime', 'create_status_page', {
+    name: 'Drill Status',
+    monitorIds,
+  })
+
+  expect(created.ok).toBe(true)
+  const statusPage = (created.output as any).statusPage
+  expect(statusPage.slug).toBe('drill-status')
+  expect(statusPage.url).toBe('/status/drill-status')
+  expect(statusPage.monitors).toHaveLength(1)
+
+  const read = await acde.action('oneuptime', 'get_status_page', { slug: statusPage.slug })
+  expect(read.ok).toBe(true)
+  expect((read.output as any).monitors).toHaveLength(1)
+})
+
 test('the agent actions read the same data as the window', async ({ acde, app }) => {
   const window = app!
 
