@@ -8,6 +8,7 @@ import { createApi } from '../src/backend/api'
 import { CompatibleCache } from '../src/backend/cache'
 import { openDatabase, type Database } from '../src/backend/db'
 import { EventStore } from '../src/backend/events'
+import { resetMockState } from '../src/backend/mock'
 import { ProbeRunner } from '../src/backend/probe'
 import { ensureRuntime } from '../src/backend/runtime'
 
@@ -321,6 +322,85 @@ describe('OneUptime core flows on the Dopame backend', () => {
     })
 
     await reopenedDatabase.close()
+  }, 120000)
+
+  test('built-in test endpoints: in-process monitoring and a failure drill', async () => {
+    resetMockState()
+    const context = await harness()
+
+    const registered = await call(context, '/api/auth/register', {
+      method: 'POST',
+      cookie: null,
+      body: { email: 'drill@example.com', name: 'Drill', password: 'a-long-enough-password' },
+    })
+
+    context.cookie = sessionCookie(registered.headers)
+
+    // The endpoints are public and answer plain GETs, no session attached.
+    const publicOk = await call(context, '/mock/ok', { cookie: null })
+    expect(publicOk.status).toBe(200)
+
+    const publicSlow = await call(context, '/mock/slow?delayMs=250', { cookie: null })
+    expect(publicSlow.status).toBe(200)
+
+    const unknown = await call(context, '/mock/nope', { cookie: null })
+    expect(unknown.status).toBe(404)
+
+    const status = await call(context, '/api/mock/status')
+    expect(status.status).toBe(200)
+    expect(status.body.endpoints.ok.url).toContain('/mock/ok')
+    expect(status.body.endpoints.unstable.failing).toBe(false)
+
+    // A monitor aimed at the app's own test endpoint is answered in-process:
+    // nothing listens on TCP 3000 inside this test, so a passing check proves
+    // the check never left the process.
+    const created = await call(context, '/api/monitors', {
+      method: 'POST',
+      body: {
+        name: 'Drill monitor',
+        url: 'http://localhost:3000/mock/unstable',
+        failureThreshold: 1,
+        intervalSeconds: 30,
+      },
+    })
+
+    expect(created.status).toBe(201)
+    const monitorId = created.body.monitor.id as string
+
+    const healthyCheck = await call(context, `/api/monitors/${monitorId}/check`, { method: 'POST' })
+    expect(healthyCheck.body.outcome.ok).toBe(true)
+    expect(healthyCheck.body.monitor.currentStatus).toBe('online')
+
+    // Start the drill: the endpoint answers 503, the check fails, and with a
+    // threshold of one failure an incident is created automatically.
+    const drillOn = await call(context, '/api/mock/unstable', { method: 'POST', body: { failing: true } })
+    expect(drillOn.body.unstable.failing).toBe(true)
+
+    const failingCheck = await call(context, `/api/monitors/${monitorId}/check`, { method: 'POST' })
+    expect(failingCheck.body.outcome.ok).toBe(false)
+    expect(failingCheck.body.outcome.responseCode).toBe(503)
+    expect(failingCheck.body.incident.currentState).toBe('Created')
+
+    const incidents = await call(context, '/api/incidents')
+    expect(incidents.body.incidents).toHaveLength(1)
+
+    // End the drill: the monitor recovers and the incident resolves itself.
+    await call(context, '/api/mock/unstable', { method: 'POST', body: { failing: false } })
+
+    const recoveredCheck = await call(context, `/api/monitors/${monitorId}/check`, { method: 'POST' })
+    expect(recoveredCheck.body.outcome.ok).toBe(true)
+    expect(recoveredCheck.body.resolvedIncident.currentState).toBe('Resolved')
+
+    // The switch needs a session; an anonymous caller cannot flip it.
+    const anonymous = await call(context, '/api/mock/unstable', {
+      method: 'POST',
+      cookie: null,
+      body: { failing: true },
+    })
+    expect(anonymous.status).toBe(401)
+
+    resetMockState()
+    await context.database.close()
   }, 120000)
 
   test('rejects invalid input instead of storing it', async () => {

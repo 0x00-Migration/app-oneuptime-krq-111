@@ -2,6 +2,7 @@ import type { Database } from './db'
 import { appliedMigrations } from './db'
 import type { CompatibleCache } from './cache'
 import type { EventStore } from './events'
+import { handleMockRequest, isUnstableFailing, mockEndpointUrls, setUnstableFailing } from './mock'
 import { checkMonitorById, type ProbeRunner } from './probe'
 import {
   countRows,
@@ -342,6 +343,31 @@ export function createApi(context: ApiContext) {
       return json({ settings: await getSettings(database, session.project.id) })
     }
 
+    // The drill switch behind the built-in test endpoints. Reading and
+    // flipping it needs a session, the endpoints themselves do not.
+    if (path === '/api/mock/status' && method === 'GET') {
+      const urls = mockEndpointUrls()
+      return json({
+        endpoints: {
+          ok: { url: urls.ok, description: 'always 200; add ?delayMs to delay the answer' },
+          unstable: {
+            url: urls.unstable,
+            failing: isUnstableFailing(),
+            description: '200 while healthy, 503 while a failure drill is active',
+          },
+          slow: { url: urls.slow, description: '200 after a deliberate delay (default 6s, ?delayMs to override)' },
+        },
+      })
+    }
+
+    if (path === '/api/mock/unstable' && method === 'POST') {
+      const body = await readJson(request)
+      if (typeof body.failing !== 'boolean') badRequest('failing must be a boolean', 'validation_error')
+
+      setUnstableFailing(body.failing)
+      return json({ unstable: { url: mockEndpointUrls().unstable, failing: body.failing } })
+    }
+
     if (path === '/api/settings' && method === 'PATCH') {
       const body = await readJson(request)
       const patch: Partial<SettingsRecord> = {}
@@ -591,6 +617,12 @@ export function createApi(context: ApiContext) {
     }
 
     try {
+      // The built-in test endpoints are public on purpose: they exist to be
+      // monitored, and a monitor has no session.
+      if (request.method === 'GET' && url.pathname.startsWith('/mock/')) {
+        return handleMockRequest(url)
+      }
+
       if (url.pathname.startsWith('/api/public/status/') || url.pathname.startsWith('/status/')) {
         const isHtml = url.pathname.startsWith('/status/')
         const slug = isHtml

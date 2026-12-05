@@ -180,6 +180,7 @@ function parseRoute() {
   if (parts[0] === 'monitors' && parts[1]) return { name: 'monitor', id: parts[1] }
   if (parts[0] === 'incidents') return { name: 'incidents' }
   if (parts[0] === 'status-pages') return { name: 'status-pages' }
+  if (parts[0] === 'test-endpoints') return { name: 'test-endpoints' }
   if (parts[0] === 'status' && parts[1]) return { name: 'public-status', slug: parts[1] }
   if (parts[0] === 'runtime') return { name: 'runtime' }
   if (parts[0] === 'settings') return { name: 'settings' }
@@ -191,6 +192,7 @@ const NAV = [
   { name: 'monitors', href: '#/monitors', label: '监控' },
   { name: 'incidents', href: '#/incidents', label: '故障' },
   { name: 'status-pages', href: '#/status-pages', label: '状态页' },
+  { name: 'test-endpoints', href: '#/test-endpoints', label: '测试接口' },
   { name: 'settings', href: '#/settings', label: '设置' },
   { name: 'runtime', href: '#/runtime', label: '运行状态' },
 ]
@@ -395,7 +397,7 @@ function monitorsView() {
       },
     },
     el('div', { class: 'field' }, el('label', { for: 'monitor-name' }, '名称'), name),
-    el('div', { class: 'field' }, el('label', { for: 'monitor-url' }, 'URL'), url),
+    el('div', { class: 'field' }, el('label', { for: 'monitor-url' }, 'URL'), url, el('p', { class: 'hint' }, '需要现成的接口？「测试接口」页里有内置地址，不依赖外网。')),
     el(
       'div',
       { class: 'field' },
@@ -937,6 +939,76 @@ async function publicStatusView(slug) {
   ]
 }
 
+async function testEndpointsView() {
+  let payload
+
+  try {
+    payload = await api('/api/mock/status')
+  } catch (error) {
+    return [el('h1', {}, '内置测试接口'), el('p', { class: 'alert error', role: 'alert' }, error.message)]
+  }
+
+  const { ok, unstable, slow } = payload.endpoints
+
+  const rows = [
+    ['稳定接口', ok.url, '永远返回 200，用来验证「监控成功」这条链路。'],
+    ['可控故障接口', unstable.url, '由下面的开关控制：平时返回 200，演练时返回 503。'],
+    ['慢速接口', slow.url, '默认延迟 6 秒再返回 200；可加 ?delayMs=3000 自定义（0–30000 毫秒），用来验证超时与「响应时间上限」。'],
+  ]
+
+  const failing = Boolean(unstable.failing)
+
+  return [
+    el('h1', {}, '内置测试接口'),
+    el(
+      'p',
+      { class: 'lede' },
+      '一组随应用内置的演练接口，用来把「监控 → 故障 → 恢复」整条链路在本机跑通，不依赖外网。把地址原样复制进「监控」的 URL 即可。',
+    ),
+    el(
+      'table',
+      {},
+      el('caption', {}, '内置的监控演练接口'),
+      el(
+        'thead',
+        {},
+        el('tr', {}, el('th', { scope: 'col' }, '名称'), el('th', { scope: 'col' }, '地址'), el('th', { scope: 'col' }, '说明')),
+      ),
+      el(
+        'tbody',
+        {},
+        rows.map(([name, url, note]) =>
+          el('tr', {}, el('td', {}, name), el('td', { class: 'mono' }, url), el('td', { class: 'small muted' }, note)),
+        ),
+      ),
+    ),
+    el('h2', {}, '故障演练开关'),
+    el(
+      'p',
+      { class: 'small muted' },
+      '把「可控故障接口」切到故障后，它的检查就会失败；连续失败达到阈值会自动建故障，切回正常后故障自动解决。开关状态保存在内存里，重启应用后恢复为正常。',
+    ),
+    el('p', { class: 'hint', role: 'status' }, failing ? '当前状态：故障（返回 503）' : '当前状态：正常（返回 200）'),
+    el(
+      'button',
+      {
+        type: 'button',
+        class: 'primary',
+        onclick: async () => {
+          try {
+            await api('/api/mock/unstable', { method: 'POST', body: { failing: !failing } })
+            render()
+            flash(failing ? '演练结束：可控故障接口已恢复 200。' : '演练开始：可控故障接口现在返回 503。', 'ok')
+          } catch (error) {
+            flash(error.message)
+          }
+        },
+      },
+      failing ? '结束演练（恢复 200）' : '开始演练（返回 503）',
+    ),
+  ]
+}
+
 function settingsView() {
   const settings = state.data?.settings ?? {
     timeZone: 'Asia/Shanghai',
@@ -1130,6 +1202,7 @@ async function render() {
     else if (state.route.name === 'incidents') content = incidentsView()
     else if (state.route.name === 'status-pages') content = statusPagesView()
     else if (state.route.name === 'public-status') content = await publicStatusView(state.route.slug)
+    else if (state.route.name === 'test-endpoints') content = await testEndpointsView()
     else if (state.route.name === 'settings') content = settingsView()
     else if (state.route.name === 'runtime') content = await runtimeView()
     else content = monitorsView()

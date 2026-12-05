@@ -1,5 +1,6 @@
 import type { Database } from './db'
 import type { EventStore } from './events'
+import { handleMockRequest, isLoopbackMockUrl } from './mock'
 import {
   createMonitorDownIncident,
   dueMonitors,
@@ -34,12 +35,19 @@ export async function performHttpCheck(
   const started = performance.now()
 
   try {
-    const response = await fetch(monitor.url, {
-      method: monitor.method,
-      redirect: 'follow',
-      signal: AbortSignal.timeout(monitor.timeoutMs),
-      headers: { 'user-agent': 'OneUptime-Probe/18.3.0 (Dopame)' },
-    })
+    // The built-in test endpoints live in this very process, and a Dopame
+    // backend has no TCP port, so a check aimed at them is answered
+    // in-process instead of over the wire. The clock still measures the
+    // real elapsed time, deliberate delays included.
+    const target = new URL(monitor.url)
+    const response = isLoopbackMockUrl(target)
+      ? await handleMockRequest(target, { signal: AbortSignal.timeout(monitor.timeoutMs) })
+      : await fetch(monitor.url, {
+          method: monitor.method,
+          redirect: 'follow',
+          signal: AbortSignal.timeout(monitor.timeoutMs),
+          headers: { 'user-agent': 'OneUptime-Probe/18.3.0 (Dopame)' },
+        })
 
     const responseTimeMs = Math.max(0, Math.round(performance.now() - started))
     await response.body?.cancel().catch(() => {})
