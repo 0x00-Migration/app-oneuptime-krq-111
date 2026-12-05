@@ -6,7 +6,7 @@
   "icon": "icon.svg",
   "entry": "index.html",
   "size": [1280, 800],
-  "multiple": true,
+  "multiple": false,
   "capabilities": {},
   "optional": [],
   "services": [],

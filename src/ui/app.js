@@ -110,6 +110,40 @@ function pill(className, text) {
   return el('span', { class: `pill ${className}` }, el('span', { 'aria-hidden': 'true' }, '●'), text)
 }
 
+/**
+ * Dopame's runtime answers window.confirm with false, so a native confirm
+ * dialog would make the button a dead control. The confirmation happens in
+ * the page instead: the first click re-arms the button (and names the item),
+ * the second click within a few seconds deletes.
+ */
+function deleteButton({ base, confirmText, onConfirm }) {
+  return el(
+    'button',
+    {
+      type: 'button',
+      class: 'danger',
+      onclick: async (event) => {
+        const button = event.currentTarget
+
+        if (button.dataset.armed !== '1') {
+          button.dataset.armed = '1'
+          button.textContent = confirmText
+          setTimeout(() => {
+            if (button.isConnected && button.dataset.armed === '1') {
+              button.dataset.armed = ''
+              button.textContent = base
+            }
+          }, 5000)
+          return
+        }
+
+        await onConfirm()
+      },
+    },
+    base,
+  )
+}
+
 /* ---------------------------------------------------------------- startup */
 
 async function boot() {
@@ -442,24 +476,19 @@ function monitorsView() {
             },
             monitor.currentStatus === 'paused' ? '恢复' : '暂停',
           ),
-          el(
-            'button',
-            {
-              type: 'button',
-              class: 'danger',
-              onclick: async () => {
-                if (!confirm(`删除监控「${monitor.name}」？相关检查记录和故障也会删除。`)) return
-                try {
-                  await api(`/api/monitors/${monitor.id}`, { method: 'DELETE' })
-                  await refresh()
-                  render()
-                } catch (error) {
-                  flash(error.message)
-                }
-              },
+          deleteButton({
+            base: '删除',
+            confirmText: `确认删除「${monitor.name}」？`,
+            onConfirm: async () => {
+              try {
+                await api(`/api/monitors/${monitor.id}`, { method: 'DELETE' })
+                await refresh()
+                render()
+              } catch (error) {
+                flash(error.message)
+              }
             },
-            '删除',
-          ),
+          }),
         ),
       ),
     ),
@@ -830,20 +859,19 @@ function statusPagesView() {
           'div',
           { class: 'form-actions' },
           el('button', { type: 'submit', class: 'primary' }, '保存'),
-          el(
-            'button',
-            {
-              type: 'button',
-              class: 'danger',
-              onclick: async () => {
-                if (!confirm(`删除状态页「${page.name}」？`)) return
-                await api(`/api/status-pages/${page.id}`, { method: 'DELETE' }).catch((error) => flash(error.message))
+          deleteButton({
+            base: '删除状态页',
+            confirmText: `确认删除状态页「${page.name}」？`,
+            onConfirm: async () => {
+              try {
+                await api(`/api/status-pages/${page.id}`, { method: 'DELETE' })
                 await refresh()
                 render()
-              },
+              } catch (error) {
+                flash(error.message)
+              }
             },
-            '删除状态页',
-          ),
+          }),
         ),
       ),
     )

@@ -1,4 +1,0 @@
-[submodule "upstream"]
-	path = upstream
-	url = https://github.com/OneUptime/oneuptime.git
-	shallow = true

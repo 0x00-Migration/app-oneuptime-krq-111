@@ -7,7 +7,7 @@
 - 项目：[OneUptime](https://github.com/OneUptime/oneuptime)，开源监控与可观测平台。
 - 基线：`18.3.0`，提交 `cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c`。
 - 许可证：Apache-2.0。根目录保留上游 `LICENSE` 与 `NOTICE`；不包含 `ee/` 企业版目录。
-- `upstream` 子模块固定到上述提交，`shallow = true`，避免拉取上游庞大的历史。
+- 本仓库按功能迁移，**未引入 `upstream` 子模块**，也不需要 `git submodule update --init`；上游代码只在上游仓库（地址与基线提交见上）。选择按功能迁移而不是挂子模块的原因见「迁移方式」一节。
 
 ## 迁移方式
 
@@ -172,7 +172,7 @@ $ACDE_APP_DATA/
 - 未迁移告警通知（邮件、短信、Webhook）、团队权限、标签、维护窗口等周边模块。
 - ClickHouse 兼容层只覆盖本应用用到的部分：`monitor_events` 一张表、单机追加写、SQL 子集（`INSERT`、`SELECT count()/countIf/avg/min/max`、`WHERE monitor_id` 与 `timestamp` 过滤、`LIMIT`）。上游用到的合并树、分布式查询、日志与追踪表都没有实现。
 - 事件按天分区、不删除也不合并；长期运行会累积文件，尚未做 TTL 或分区清理。
-- PGlite 是单进程嵌入式数据库，适合单用户本地工作负载；多实例共享同一数据目录不受支持。列式存储同样是单进程独占。
+- PGlite 是单进程嵌入式数据库，适合单用户本地工作负载；多实例共享同一数据目录不受支持。列式存储同样是单进程独占。因此应用配置为单窗口（`multiple: false`），避免第二个后端进程打开同一数据目录把集群写坏。
 
 ## 构建与检查
 
